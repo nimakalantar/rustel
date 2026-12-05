@@ -23,6 +23,9 @@ solve a real problem, not in anticipation of future requirements. Avoid
 unnecessary renaming, mechanical rewrites, and formatting changes unrelated
 to the work at hand.
 
+Always build code cleanly, modularly, and with proper architecture and separation of concerns.
+Use this repository as a guideline: https://github.com/morganlinton/BeautifulRust
+
 ## Naming and comments
 
 Names should reflect what something actually does. Renaming a local variable
