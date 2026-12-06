@@ -1256,30 +1256,6 @@ fn render_error(error: std::io::Error) -> RuntimeError {
     }
 }
 
-/// Name a top-level audio control whose numeric expression produced NaN or
-/// infinity before JSON's required null conversion can erase the distinction.
-fn non_finite_audio_control(value: &rustel_core::Value) -> Option<String> {
-    let materialized;
-    let value = if matches!(value, rustel_core::Value::JsValue(_)) {
-        materialized = rustel_core::materialize_js_value(value);
-        &materialized
-    } else {
-        value
-    };
-    value.as_object()?.iter().find_map(|(name, value)| {
-        // Mini-notation rests carry `n: NaN` as an internal no-note
-        // sentinel. It is not a malformed user control and the scheduler
-        // deliberately drops that voice.
-        if name == "n" {
-            return None;
-        }
-        value
-            .as_f64()
-            .filter(|number| !number.is_finite())
-            .map(|_| format!("{name} must be a finite number"))
-    })
-}
-
 impl Session {
     pub fn new() -> Result<Self, RuntimeError> {
         Self::with_config(SessionConfig::default())
@@ -2649,7 +2625,7 @@ pub(crate) mod tests {
             cps: None,
             value: ValueJson::Raw(value),
             value_show: String::new(),
-            non_finite_pitch: None,
+            non_finite_control: None,
             log_line: None,
             suppress_local_audio: false,
             is_part_update: false,

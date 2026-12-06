@@ -192,7 +192,8 @@ impl Session {
                 .js
                 .take_query_throw()
                 .or(contained)
-                .or_else(|| callback_failure.filter(|_| haps.is_empty())),
+                .or_else(|| callback_failure.clone().filter(|_| haps.is_empty())),
+            failed_in_part: callback_failure.filter(|_| !haps.is_empty()),
         })
     }
 
