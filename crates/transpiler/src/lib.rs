@@ -1142,6 +1142,25 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Enqueue a boxed parse job on the thread-local parse stack, starting or
+/// replacing the worker thread as needed.
+fn send_parse_job(job: ParseJob) -> bool {
+    PARSE_STACK.with(|stack| {
+        let mut stack = stack.borrow_mut();
+        if stack.is_none() {
+            *stack = ParseStack::start();
+        }
+        let sent = stack
+            .as_ref()
+            .is_some_and(|stack| stack.jobs.send(job).is_ok());
+        if !sent {
+            // A thread that takes no job is replaced at the next parse.
+            *stack = None;
+        }
+        sent
+    })
+}
+
 /// Run `work` on `source` on the parse stack of this thread, or on the
 /// calling thread inside [`on_caller_stack`]. `None` when the host gives no
 /// thread to parse on.
@@ -1171,21 +1190,7 @@ fn on_parse_stack<T: Send + 'static>(
         // The caller waits for the answer. One that is gone wants none.
         let _ = answer.send(outcome);
     });
-    let sent = PARSE_STACK.with(|stack| {
-        let mut stack = stack.borrow_mut();
-        if stack.is_none() {
-            *stack = ParseStack::start();
-        }
-        let sent = stack
-            .as_ref()
-            .is_some_and(|stack| stack.jobs.send(job).is_ok());
-        if !sent {
-            // A thread that takes no job is replaced at the next parse.
-            *stack = None;
-        }
-        sent
-    });
-    if !sent {
+    if !send_parse_job(job) {
         return None;
     }
     match answered.recv().ok()? {

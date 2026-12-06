@@ -675,7 +675,7 @@ impl Session {
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         self.claim_core_settings();
         self.ensure_sample_library_for_durations(source);
-        if source.contains("loadSoundfont") {
+        if self.samples.is_none() && source.contains("loadSoundfont") {
             self.ensure_sample_library_for_soundfont();
         }
         // The score surface installs when JavaScript first runs: a score the
@@ -709,6 +709,42 @@ impl Session {
         evaluated
     }
 
+    #[cold]
+    #[inline(never)]
+    fn evaluate_native_language(
+        &mut self,
+        source: &str,
+        language: Language,
+        no_pattern: NoPatternPolicy,
+    ) -> Option<Result<EvaluatedScore, RuntimeError>> {
+        let native_result = crate::native_language::evaluate(source, language)?;
+        Some((|| {
+            let native = native_result?;
+            if !native.has_pattern && no_pattern == NoPatternPolicy::Reject {
+                return Err(RuntimeError::NoPattern);
+            }
+            #[cfg(feature = "hydra")]
+            {
+                self.staged_hydra = PendingHydra::Clear;
+            }
+            #[cfg(feature = "vst")]
+            self.keep_ran_plugins(&[]);
+            let csound = self.csound_stage(&[])?;
+            let settings = self.js.stage_native_pattern(native.pattern.clone());
+            let mut effects = rustel_jsruntime::ScoreEffects::default();
+            effects.cps = native.cps;
+            self.score_engine = Some(ScoreEngine::Native);
+            Ok(EvaluatedScore::Score {
+                pattern: native.pattern,
+                effects,
+                settings,
+                csound,
+                language,
+                source: EvaluateSource::Native,
+            })
+        })())
+    }
+
     /// Evaluate a score after its imports ran.
     fn evaluate_loaded_score(
         &mut self,
@@ -727,27 +763,10 @@ impl Session {
         {
             self.js.snapshot_active_as_last_good();
         }
-        if let Some(native_result) = crate::native_language::evaluate(source, language) {
-            let native = native_result?;
-            #[cfg(feature = "hydra")]
-            {
-                self.staged_hydra = PendingHydra::Clear;
-            }
-            #[cfg(feature = "vst")]
-            self.keep_ran_plugins(&[]);
-            let csound = self.csound_stage(&[])?;
-            let settings = self.js.stage_native_pattern(native.pattern.clone());
-            let mut effects = rustel_jsruntime::ScoreEffects::default();
-            effects.cps = native.cps;
-            self.score_engine = Some(ScoreEngine::Native);
-            return Ok(EvaluatedScore::Score {
-                pattern: native.pattern,
-                effects,
-                settings,
-                csound,
-                language,
-                source: EvaluateSource::Native,
-            });
+        if language != Language::Strudel
+            && let Some(res) = self.evaluate_native_language(source, language, no_pattern)
+        {
+            return res;
         }
         // A score with no form of JavaScript alone is read as written, with
         // no JavaScript parser. Any other text is the transpiler's.
@@ -4661,5 +4680,20 @@ endin`";
                 "the orchestra of the seed was dropped for {source:?} ({language:?})"
             );
         }
+    }
+
+    #[cfg(feature = "supercollider")]
+    #[test]
+    fn supercollider_without_play_is_rejected_by_playable_evaluation() {
+        let mut session = Session::new().expect("session");
+        let cancelled = AtomicBool::new(false);
+        let err = session
+            .evaluate_playable_cancellable(
+                "SynthDef(\\a, { SinOsc.ar(220) }).add;",
+                Language::SuperCollider,
+                &cancelled,
+            )
+            .expect_err("pattern-less .scd should fail playable evaluation");
+        assert!(matches!(err, RuntimeError::NoPattern), "got {err:?}");
     }
 }
