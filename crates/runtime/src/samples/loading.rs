@@ -1086,7 +1086,7 @@ impl SampleLibrary {
     ) -> usize {
         let found: Vec<(DecodeRate, Warm)> = sounds
             .into_iter()
-            .filter(|(name, _)| !rustel_voice::is_native_synth_sound(name))
+            .filter(|(name, _)| !rustel_voice::is_synth_only_sound(name))
             .filter_map(|(name, variants)| {
                 // Any index is not a request for every file. A bare name
                 // plays the first, and that is the one loaded ahead.
@@ -1158,6 +1158,14 @@ impl SampleLibrary {
         let mut forgotten: HashSet<SampleId> = HashSet::new();
         let mut evicted_cache_keys: Vec<String> = Vec::new();
         {
+            // Every reader takes the soundfont table before the font table.
+            // Taken the other way round, a lookup and this would wait on each
+            // other for ever.
+            let mut custom_sf2 = self
+                .shared
+                .custom_soundfonts
+                .write()
+                .expect("custom soundfonts");
             let mut fonts = self.shared.fonts.write().expect("font table");
             fonts.retain(|_, state| {
                 let FontState::Ready(zones) = state else {
@@ -1169,11 +1177,6 @@ impl SampleLibrary {
                 forgotten.extend(zones.iter().map(|zone| zone.id));
                 false
             });
-            let mut custom_sf2 = self
-                .shared
-                .custom_soundfonts
-                .write()
-                .expect("custom soundfonts");
             custom_sf2.retain(|_, entry| {
                 let intact = entry.preset_keys.iter().all(|key| fonts.contains_key(key));
                 if !intact {
