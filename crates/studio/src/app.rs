@@ -159,6 +159,7 @@ use rustel_runtime::{ProcessMonitor, ProcessStats, RuntimeError, SessionConfig};
 mod args;
 mod audio_advisory;
 mod bank_context;
+mod collab;
 mod completion;
 mod controllers;
 mod device_picker;
@@ -381,6 +382,8 @@ pub struct StudioOptions {
     /// Join the Link session at start. Not kept between runs: joining is
     /// a thing done on purpose, each time.
     pub link: bool,
+    /// Join a Flok (`flok.cc`) collaborative session at start (room name or URL).
+    pub flok: Option<String>,
     /// Optional process-level cancellation observed by the UI loop. CLI
     /// frontends use this to turn SIGINT/SIGTERM into graceful restoration.
     pub cancellation: Option<Arc<AtomicBool>>,
@@ -434,6 +437,7 @@ impl StudioOptions {
             output_buffer_frames: None,
             input: None,
             link: false,
+            flok: None,
             cancellation: None,
             recording: None,
             build_features: &[],
@@ -994,6 +998,8 @@ struct App {
     /// The newest finding per scene, in the coordinates of the revision
     /// it was checked at.
     lint: HashMap<SceneId, LintResult>,
+    /// Active Flok (`flok.cc`) collaborative sessions, keyed by scene ID.
+    collab_sessions: HashMap<SceneId, super::collab::CollabSession>,
     /// The text changed since it was last handed to the linter.
     lint_pending: bool,
     /// An edit paused and auto evaluate is owed a look at the text, once
@@ -1862,6 +1868,7 @@ impl App {
             plugin_memory: Vec::new(),
             linter: Linter::spawn().map_err(RuntimeError::Io)?,
             lint: HashMap::new(),
+            collab_sessions: HashMap::new(),
             // Check what was opened before anything is typed.
             lint_pending: true,
             auto_evaluate_due: false,
@@ -2198,6 +2205,11 @@ impl App {
         // And at the levels it was left at, rather than at unity.
         app.restore_set_levels();
         app.rebuild_slider_spans();
+        if let Some(flok) = app.options.flok.clone()
+            && let Err(reason) = app.join_flok_collab(&flok)
+        {
+            app.set_error(ErrorOwner::Interface, reason);
+        }
         Ok(app)
     }
 
@@ -2484,6 +2496,7 @@ impl App {
     }
 
     fn forget_scene(&mut self, id: SceneId) {
+        self.detach_collab_scene(id);
         self.scene_visits.retain(|visited| *visited != id);
         self.lint.remove(&id);
         self.live_sliders.remove(&id);

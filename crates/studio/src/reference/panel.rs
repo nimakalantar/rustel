@@ -177,6 +177,7 @@ impl ReferencePanel {
             results: Vec::new(),
             extended_from: 0,
             snippets_last: false,
+            web_strudel_compat: false,
             scope: ReferenceScope::All,
             selected: 0,
             rows: Vec::new(),
@@ -362,11 +363,49 @@ impl ReferencePanel {
                 .filter(|bank| bank.only_compatible)
                 .map_or(vocabulary.names.len(), |bank| bank.count);
             self.results = vocabulary.rank(self.query.trim(), count);
+            if self.web_strudel_compat && vocabulary.subject == "sounds" {
+                let mut compat = Vec::with_capacity(self.results.len());
+                let mut rustel = Vec::new();
+                for index in self.results.drain(..) {
+                    let is_rustel = vocabulary
+                        .names
+                        .get(index)
+                        .is_some_and(|name| rustel_runtime::lint::is_rustel_only_sound(name));
+                    if is_rustel {
+                        rustel.push(index);
+                    } else {
+                        compat.push(index);
+                    }
+                }
+                compat.extend(rustel);
+                self.results = compat;
+            }
             self.extended_from = self.results.len();
         } else {
             let ranked = reference.rank_in(&self.query, self.snippets_last, self.scope);
             self.results = ranked.results;
             self.extended_from = ranked.extended_from;
+            if self.web_strudel_compat {
+                // Keep web-Strudel entries ahead of Rustel-only entries in both
+                // primary and extended match slices while preserving rank order.
+                let split = self.extended_from.min(self.results.len());
+                let mut reordered = Vec::with_capacity(self.results.len());
+                for slice in [&self.results[..split], &self.results[split..]] {
+                    let mut compat = Vec::new();
+                    let mut rustel = Vec::new();
+                    for &index in slice {
+                        let is_rustel = reference.entry(index).is_some_and(Entry::is_rustel_only);
+                        if is_rustel {
+                            rustel.push(index);
+                        } else {
+                            compat.push(index);
+                        }
+                    }
+                    reordered.extend(compat);
+                    reordered.extend(rustel);
+                }
+                self.results = reordered;
+            }
         }
         self.rows = self.with_alias_rows(reference, self.grouped_rows(reference));
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));

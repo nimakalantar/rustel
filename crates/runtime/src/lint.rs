@@ -36,6 +36,11 @@ use crate::samples::SampleLibrary;
 
 mod input_channels;
 pub mod scan;
+mod web_strudel;
+
+pub use web_strudel::{
+    is_rustel_only_entry, is_rustel_only_name, is_rustel_only_sound, uses_rustel_only_features,
+};
 
 /// Diagnostics reported per check; a score with more problems than this
 /// has one problem, and it is the first one.
@@ -98,6 +103,9 @@ pub struct LintContext {
     /// audience. `None` is an unprobed machine, which judges nothing.
     pub midi_inputs: Option<Vec<String>>,
     pub midi_outputs: Option<Vec<String>>,
+    /// Enforce strict web-Strudel / Flok compatibility: flag Rustel-only
+    /// extensions, host plugins/engines, hardware I/O, and sounds as errors.
+    pub web_strudel_compat: bool,
 }
 
 impl LintContext {
@@ -207,6 +215,10 @@ fn lint_with_scan(
     // consume the diagnostic budget before a real error is encountered.
     let mut notes = Vec::new();
     if language == Language::Mini {
+        if context.web_strudel_compat {
+            web_strudel::check_non_strudel_language(source, language, &mut diagnostics);
+            return diagnostics;
+        }
         if let Err(error) = rustel_mini::mini(source) {
             let from = clamp_boundary(source, error.offset);
             diagnostics.push(Diagnostic {
@@ -222,6 +234,10 @@ fn lint_with_scan(
     // the checks below read.
     #[cfg(feature = "supercollider")]
     if language == Language::SuperCollider {
+        if context.web_strudel_compat {
+            web_strudel::check_non_strudel_language(source, language, &mut diagnostics);
+            return diagnostics;
+        }
         if let Err(error) = rustel_supercollider::compile(source) {
             let (from, to) = character_at(source, error.offset.unwrap_or(0));
             diagnostics.push(Diagnostic {
@@ -249,6 +265,10 @@ fn lint_with_scan(
         Language::SuperCollider => None,
     };
     if let Some(parsed) = parsed {
+        if context.web_strudel_compat {
+            web_strudel::check_non_strudel_language(source, language, &mut diagnostics);
+            return diagnostics;
+        }
         if let Err((message, offset)) = parsed {
             // Marked where the parser stopped, or the whole score when it
             // does not say.
@@ -956,6 +976,10 @@ fn lint_with_scan(
                 to: declaration.to.min(source.len()),
             });
         }
+    }
+
+    if context.web_strudel_compat && context.mode == LintMode::Score {
+        web_strudel::check_strudel_compat(source, &context.setup_names, &output, &mut diagnostics);
     }
 
     if diagnostics

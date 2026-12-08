@@ -93,6 +93,7 @@ impl App {
         self.invalidate_maps();
         self.end_pointer_gesture();
         self.rebuild_slider_spans();
+        self.sync_reference_compat();
         self.lint_pending = true;
         // Which tab has the caret is part of how the set was left, so the
         // set file takes it now rather than at some tidy moment that a
@@ -638,6 +639,7 @@ impl App {
         self.invalidate_maps();
         self.end_pointer_gesture();
         self.rebuild_slider_spans();
+        self.sync_reference_compat();
         self.lint_pending = true;
         self.dirty_frame = true;
     }
@@ -662,6 +664,8 @@ impl App {
                 playing: playing_scene == Some(scene.id),
                 dirty: scene.dirty,
                 rewind: scene.rewind,
+                collab: self.collab_chip_for(scene.id),
+                web_compat: self.scene_is_web_strudel_compat(scene),
                 pad: scene.pad.map(Pad::label),
                 errors: self.lint.get(&scene.id).is_some_and(|result| {
                     result.input_channels == self.lint_input_channels() && lint_has_problems(result)

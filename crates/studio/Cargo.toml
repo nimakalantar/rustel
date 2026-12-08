@@ -98,6 +98,9 @@ regex = { version = "1", default-features = false, features = [
 ] }
 unicode-segmentation = "1.12"
 unicode-width = "0.2"
+# Live Flok (`flok.cc`) collaborative editing over Yjs (`yrs`) and y-websocket.
+yrs = { version = "0.28", features = ["sync"] }
+tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 
 [target.'cfg(unix)'.dependencies]
 # Terminal polling and size, and standard error pointed at the studio log.

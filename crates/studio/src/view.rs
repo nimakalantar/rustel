@@ -310,6 +310,14 @@ impl RecordingChip {
     }
 }
 
+/// Live Flok collaboration metadata shown on a scene chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollabChip {
+    pub room: String,
+    pub peers: usize,
+    pub connected: bool,
+}
+
 /// One chip of the scene strip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneChip {
@@ -337,6 +345,10 @@ pub struct SceneChip {
     /// one. The chip says so because it changes what every way of
     /// playing this scene does: a pad, ^S, a click.
     pub rewind: bool,
+    /// Active Flok collaboration session on this scene.
+    pub collab: Option<CollabChip>,
+    /// Strict web-Strudel compatibility mode active on this scene.
+    pub web_compat: bool,
 }
 
 /// What the strip is doing besides showing chips.
@@ -374,6 +386,12 @@ pub struct StudioChrome<'a> {
     pub prebake: Option<PrebakeScope>,
     /// The tab on screen is a tape opened to replay.
     pub replay: bool,
+    /// Compact Flok collab indicator for the active scene, if attached.
+    pub collab_label: Option<String>,
+    /// Active `.strudel` scene uses Rustel-only extensions (`rustel` dialect pill).
+    pub rustel_dialect: bool,
+    /// Active scene has Web-Strudel compatibility mode enabled.
+    pub web_compat: bool,
     pub theme: &'a Theme,
     pub playing: bool,
     /// What the pictures may do: follow the mix, hold the last of it, or
@@ -1884,6 +1902,9 @@ mod tests {
             registry: rustel_runtime::capability_registry(),
             build_features: &[],
             replay: false,
+            collab_label: None,
+            rustel_dialect: false,
+            web_compat: false,
             menus: &[],
             menu: None,
             prebake: None,

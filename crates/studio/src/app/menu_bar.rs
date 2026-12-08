@@ -299,6 +299,8 @@ impl App {
             can_smart_action: self.smart_action_offers(),
             scene_rewinds: self.scenes.current_rewinds(),
             scene_language: self.scenes.current().language(),
+            in_flok_collab: self.is_current_flok_collab(),
+            web_strudel_compat: self.is_current_web_strudel_compat(),
             can_add_scene: self.scenes.score_count() < super::super::scenes::MAX_SCENES,
             on_prebake: self.current_prebake().is_some(),
             can_step_scene: self.scenes.len() > self.panes.len() && self.replay_view.is_none(),
@@ -532,6 +534,9 @@ impl App {
             })?,
             Do::SceneRewind => self.toggle_scene_rewind(),
             Do::SceneLanguage(language) => self.set_scene_language(language),
+            Do::JoinFlok => self.open_set_prompt(SetPrompt::JoinFlok),
+            Do::LeaveFlok => self.leave_flok_collab(),
+            Do::WebStrudelCompat => self.toggle_web_strudel_compat(),
             Do::Stop => self.dispatch_editor(Command::Stop)?,
             Do::Record => {
                 self.toggle_take();

@@ -102,6 +102,12 @@ pub enum MenuAction {
     SceneRewind,
     /// Write this scene in a language: its file takes that extension.
     SceneLanguage(Language),
+    /// Prompt for a Flok (`flok.cc`) room name or URL and join live collab.
+    JoinFlok,
+    /// Disconnect the active scene from its Flok collab session.
+    LeaveFlok,
+    /// Toggle strict Web-Strudel compatibility mode on a `.strudel` scene.
+    WebStrudelCompat,
     Stop,
     Record,
     /// Record a sample from the audio input, or finish the one recording.
@@ -1330,6 +1336,10 @@ pub struct MenuContext<'a> {
     pub scene_rewinds: bool,
     /// The language the scene on screen is written in.
     pub scene_language: Language,
+    /// The scene on screen is attached to a live Flok collab session.
+    pub in_flok_collab: bool,
+    /// Strict Web-Strudel compatibility mode is active on the scene on screen.
+    pub web_strudel_compat: bool,
     pub can_add_scene: bool,
     pub on_prebake: bool,
     pub can_step_scene: bool,
@@ -1598,6 +1608,22 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 hint(BindAction::SceneRewind),
             )
             .enabled(!cx.on_prebake),
+            MenuItem::separator(),
+            MenuItem::action(MenuAction::JoinFlok, "Join Flok collab…", 'b', ""),
+            MenuItem::action(MenuAction::LeaveFlok, "Leave Flok collab", 'v', "")
+                .enabled(cx.in_flok_collab),
+            MenuItem::new(
+                MenuItemKind::Toggle {
+                    id: MenuAction::WebStrudelCompat,
+                    on: cx.web_strudel_compat,
+                },
+                "Web-Strudel compat",
+                'w',
+                "",
+            )
+            .enabled(
+                !cx.on_prebake && cx.scene_language == Language::Strudel && !cx.in_flok_collab,
+            ),
             MenuItem::heading("Language"),
         ]
         .into_iter()
@@ -2048,6 +2074,8 @@ mod tests {
             can_smart_action: true,
             scene_rewinds: false,
             scene_language: Language::Strudel,
+            in_flok_collab: false,
+            web_strudel_compat: false,
             can_add_scene: true,
             on_prebake: false,
             can_step_scene: true,

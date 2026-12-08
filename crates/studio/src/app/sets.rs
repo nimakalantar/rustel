@@ -931,6 +931,10 @@ impl App {
                 picker.offer(&self.scenes.name());
                 picker
             }
+            SetPrompt::JoinFlok => FilePicker::naming(
+                "join Flok collab (room name or https://flok.cc/s/…)",
+                "connects to flok.cc",
+            ),
             SetPrompt::SetsFolder => {
                 let mut picker =
                     FilePicker::new("sets folder", "keeps new sets there", Vec::new(), &root)
@@ -1043,6 +1047,10 @@ impl App {
             SetPrompt::RenameSet => {
                 "rename the set - type the new name and press Enter · Esc back".into()
             }
+            SetPrompt::JoinFlok => {
+                "join Flok collab - enter a room name or flok.cc URL · Enter connects · Esc back"
+                    .into()
+            }
             SetPrompt::SetsFolder => {
                 "sets folder - type a path, or Tab to browse and Enter on . · Esc back".into()
             }
@@ -1138,6 +1146,17 @@ impl App {
                 SetPrompt::RenameSet => {
                     let name = path.to_string_lossy().trim().to_owned();
                     self.rename_set(&name);
+                }
+                SetPrompt::JoinFlok => {
+                    let spec = path.to_string_lossy().trim().to_owned();
+                    match self.join_flok_collab(&spec) {
+                        Ok(()) => self.close_set_prompt(),
+                        Err(reason) => {
+                            if let Some((_, picker)) = self.set_prompt.as_mut() {
+                                picker.error = Some(reason);
+                            }
+                        }
+                    }
                 }
                 SetPrompt::SetsFolder => self.choose_sets_folder(&path),
                 SetPrompt::RecordingsFolder => self.choose_recordings_folder(&path),
@@ -2167,6 +2186,8 @@ pub(super) enum SetPrompt {
     /// open: the same landing a dropped `.mid` file gets.
     ImportMidi,
     RenameSet,
+    /// A Flok (`flok.cc`) room name or URL to join as a live collaborative tab.
+    JoinFlok,
     SetsFolder,
     RecordingsFolder,
     /// The folder `samples('local:')` reads, for the permissions page.

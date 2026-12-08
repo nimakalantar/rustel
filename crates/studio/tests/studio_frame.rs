@@ -122,6 +122,8 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
             pad: Some("c1/10".into()),
             errors: false,
             armed: None,
+            collab: None,
+            web_compat: false,
         },
         SceneChip {
             replay: false,
@@ -135,6 +137,8 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
             pad: None,
             errors: false,
             armed: None,
+            collab: None,
+            web_compat: false,
         },
     ];
     let mut terminal = Terminal::new(TestBackend::new(size.width, size.height)).unwrap();
@@ -233,6 +237,9 @@ fn a_complete_frame_draws_every_surface_in_solid_blocks() {
                     registry: rustel_runtime::capability_registry(),
                     build_features: &[],
                     replay: false,
+                    collab_label: None,
+                    rustel_dialect: false,
+                    web_compat: false,
                     menus: &[],
                     menu: None,
                     prebake: None,
@@ -547,6 +554,9 @@ fn a_sheet_paints_over_a_visuals_dock() {
                     caret_visible: true,
                     keybinds: &rustel_studio::keybinds::Keybinds::default(),
                     replay: false,
+                    collab_label: None,
+                    rustel_dialect: false,
+                    web_compat: false,
                     menus: &[],
                     menu: None,
                     prebake: None,
