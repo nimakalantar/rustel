@@ -1373,7 +1373,8 @@ In the room:
 - What the others type appears where they type it, and your typing reaches
   them as you type.
 - Each person's caret shows in their colour, with their name just below it.
-  Their selection shows in a light tint of the same colour.
+  Their selection shows in a light tint of the same colour. Your own name
+  shows below your caret, as on the Flok page.
 - Undo and redo take back only your own edits.
 - Ctrl+S plays the pane for everyone in the room, as Ctrl+Enter does on the
   Flok page. When someone else plays the pane, Studio plays it too.

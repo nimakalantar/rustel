@@ -356,7 +356,7 @@ fn draw_peers(
     for peer in peers {
         let tint = tint(peer.colour, theme.background);
         let (from, to) = (peer.anchor.min(peer.head), peer.anchor.max(peer.head));
-        if from < to {
+        if from < to && !peer.own {
             for row in &rows {
                 for cell in &row.cells {
                     if cell.bytes.start.0 < to && cell.bytes.end.0 > from {
@@ -372,7 +372,8 @@ fn draw_peers(
         let Some((x, y)) = caret_cell(&rows, peer.head, left) else {
             continue;
         };
-        if x < area.right()
+        if !peer.own
+            && x < area.right()
             && let Some(spot) = buffer.cell_mut((x, y))
         {
             spot.set_bg(peer.colour).set_fg(Color::Black);

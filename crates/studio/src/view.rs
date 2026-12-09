@@ -194,6 +194,9 @@ pub struct PeerMark {
     /// Editor bytes; equal when nothing is selected.
     pub anchor: usize,
     pub head: usize,
+    /// This person's own caret: only the name is drawn, as Flok does, since
+    /// the terminal draws the caret and the selection.
+    pub own: bool,
 }
 
 /// Whether the scene being edited would play perfectly on the next update:

@@ -105,12 +105,14 @@ impl App {
         })
     }
 
-    /// The other people's carets in a scene, for the editor.
+    /// The carets in a scene's room for the editor: the others', and this
+    /// person's own name under their caret, as Flok shows it.
     pub(super) fn peer_marks_for(&self, scene: SceneId) -> Vec<PeerMark> {
         let Some(flok) = self.collab_sessions.get(&scene) else {
             return Vec::new();
         };
-        flok.session
+        let mut marks = flok
+            .session
             .peers()
             .iter()
             .filter_map(|peer| {
@@ -120,9 +122,24 @@ impl App {
                     colour: hex_colour(&peer.colour).unwrap_or(Color::Cyan),
                     anchor,
                     head,
+                    own: false,
                 })
             })
-            .collect()
+            .collect::<Vec<_>>();
+        if flok.session.is_joined()
+            && let Some(own) = self.scenes.get(scene)
+        {
+            let room = flok.session.room();
+            let selection = own.editor.primary_selection();
+            marks.push(PeerMark {
+                name: room.name().to_owned(),
+                colour: hex_colour(room.colour()).unwrap_or(Color::Cyan),
+                anchor: selection.anchor.0,
+                head: selection.head.0,
+                own: true,
+            });
+        }
+        marks
     }
 
     /// Synchronize the open Reference / Autocomplete panel with the active
