@@ -110,6 +110,18 @@ fn tidal_evaluates_lanes_operators_sections_lambdas_bindings_and_offsets() {
         assert_eq!(starts, [bd], "{score}");
     }
 
+    // `up` is Tidal's word for `note`.
+    session
+        .evaluate(r#"tidal`up "0 12" # s "arpy"`"#)
+        .expect("evaluate up");
+    let notes: Vec<f64> = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query up")
+        .iter()
+        .filter_map(|h| h.value.as_object()?.get("note")?.as_f64())
+        .collect();
+    assert_eq!(notes, [0.0, 12.0]);
+
     // `superimpose` takes one function, Haskell-style.
     session
         .evaluate(r#"tidal`superimpose (fast 2 . rev) $ s "bd sn hh cp"`"#)
