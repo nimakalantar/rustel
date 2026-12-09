@@ -1149,11 +1149,16 @@ fn run_command(
             }
             let score_cps = session.config().cps;
             let (mut duration, whole_cycles) = length.on_a_cycle(score_cps);
-            // A tempo lane can change the tempo on the way, so a bounce of
-            // cycles ends at its last cycle. Its length here is only a first
-            // guess, which the render checks against the cap once it knows.
-            if let RenderLength::Cycles(cycles) = length {
+            // A tempo lane can change the tempo on the way, so a bounce that
+            // ends on a cycle ends at that cycle. Its length here is only a
+            // first guess, which the render checks against the cap once it
+            // knows.
+            if let Some(cycles) = whole_cycles {
                 session.set_render_cycles(Some(cycles));
+            }
+            // A count of cycles is checked against the cap by the render. A
+            // length in seconds past the cap is refused here.
+            if let RenderLength::Cycles(_) = length {
                 duration = duration.min(MAX_DURATION_SECS);
             }
             let duration = parse_positive_seconds("duration", duration)?;
@@ -1233,7 +1238,11 @@ fn run_command(
                         style::bold(on, &report.path),
                         seconds,
                         format_cycles(cycles),
-                        if whole_cycles { "" } else { " (as asked)" },
+                        if whole_cycles.is_some() {
+                            ""
+                        } else {
+                            " (as asked)"
+                        },
                         format_text,
                         report.sample_rate,
                         report.onset_count,
@@ -1383,34 +1392,14 @@ fn play_tip(error: &clap::Error) -> Option<String> {
         .then(|| format!("to play a score, run `rustel play {word}`"))
 }
 
-#[cfg(feature = "studio")]
-pub(crate) enum ResolvedDocEntry<'a> {
-    Borrowed(&'a rustel_studio::reference::Entry),
-    #[cfg(feature = "hydra")]
-    Owned(Box<rustel_studio::reference::Entry>),
-}
-
-#[cfg(feature = "studio")]
-impl std::ops::Deref for ResolvedDocEntry<'_> {
-    type Target = rustel_studio::reference::Entry;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Borrowed(entry) => entry,
-            #[cfg(feature = "hydra")]
-            Self::Owned(entry) => entry,
-        }
-    }
-}
-
 /// Resolve a name in the reference catalogue with the same precedence as
-/// `rustel doc` and the studio panel: score entries win, Hydra fallback next,
+/// `rustel doc` and the studio panel: score entries win, Hydra entries next,
 /// graph-only names last.
 #[cfg(feature = "studio")]
 pub(crate) fn resolve_doc_entry<'a>(
     reference: &'a rustel_studio::reference::Reference,
     name: &str,
-) -> Option<ResolvedDocEntry<'a>> {
+) -> Option<&'a rustel_studio::reference::Entry> {
     use rustel_studio::reference::ReferenceScope;
     let resolved = reference.resolve(name);
     if let Some(entry) = resolved
@@ -1421,33 +1410,18 @@ pub(crate) fn resolve_doc_entry<'a>(
         })
         .and_then(|index| reference.entry(index))
     {
-        return Some(ResolvedDocEntry::Borrowed(entry));
+        return Some(entry);
     }
+    // Hydra spells its names in camel case. The command line takes any case.
     #[cfg(feature = "hydra")]
-    if let Some(hydra_name) =
-        rustel_hydra::hydra_names().find(|known| known.eq_ignore_ascii_case(name))
-    {
-        return Some(ResolvedDocEntry::Owned(Box::new(
-            rustel_studio::reference::Entry {
-                name: hydra_name.to_owned(),
-                synonyms: Vec::new(),
-                summary: "Hydra visual function or value.".into(),
-                description: "See `rustel doc initHydra` for setup and the studio's EXAMPLES tab for Hydra snippets.".into(),
-                params: Vec::new(),
-                examples: Vec::new(),
-                tags: vec!["hydra".into()],
-                no_autocomplete: true,
-                deprecated: false,
-                source: String::new(),
-                origin: String::new(),
-                snippet: None,
-                keywords: Vec::new(),
-            },
-        )));
-    }
-    resolved
+    if let Some(entry) = rustel_hydra::hydra_names()
+        .find(|known| known.eq_ignore_ascii_case(name))
+        .and_then(|known| reference.lookup_in(known, ReferenceScope::HydraAll))
         .and_then(|index| reference.entry(index))
-        .map(ResolvedDocEntry::Borrowed)
+    {
+        return Some(entry);
+    }
+    resolved.and_then(|index| reference.entry(index))
 }
 
 #[cfg(feature = "studio")]
@@ -1527,14 +1501,14 @@ fn run_doc(name: Option<&str>, all: bool, json: bool) -> Result<(), RuntimeError
     let entry = resolve_doc_entry(&reference, name)
         .ok_or_else(|| RuntimeError::Message(format!("no reference entry for `{name}`")))?;
     if json {
-        let value = doc_entry_json(&entry, false);
+        let value = doc_entry_json(entry, false);
         outln!(
             "{}",
             serde_json::to_string_pretty(&value).map_err(json_err)?
         );
         return Ok(());
     }
-    for line in entry_body(&entry, 100) {
+    for line in entry_body(entry, 100) {
         outln!("{}", line.text);
     }
     Ok(())
@@ -3760,23 +3734,29 @@ mod tests {
     /// of cycles stay as given.
     #[test]
     fn render_lengths_end_on_a_cycle() {
-        assert_eq!(RenderLength::Seconds(60.0).on_a_cycle(0.5), (60.0, true));
+        let on = |length: RenderLength| length.on_a_cycle(0.5);
+        assert_eq!(on(RenderLength::Seconds(60.0)), (60.0, Some(30.0)));
         assert_eq!(
-            RenderLength::Seconds(60.9).on_a_cycle(0.5),
-            (60.0, true),
+            on(RenderLength::Seconds(60.9)),
+            (60.0, Some(30.0)),
             "nearest"
         );
-        assert_eq!(RenderLength::Seconds(63.0).on_a_cycle(0.5), (64.0, true));
+        assert_eq!(on(RenderLength::Seconds(63.0)), (64.0, Some(32.0)));
         assert_eq!(
-            RenderLength::Seconds(0.2).on_a_cycle(0.5),
-            (0.2, false),
+            on(RenderLength::Seconds(0.2)),
+            (0.2, None),
             "under a cycle is deliberate"
         );
-        assert_eq!(RenderLength::Cycles(32.0).on_a_cycle(0.5), (64.0, true));
+        assert_eq!(on(RenderLength::Cycles(32.0)), (64.0, Some(32.0)));
         assert_eq!(
             RenderLength::Seconds(7.0).on_a_cycle(0.0),
-            (7.0, false),
+            (7.0, None),
             "no tempo, as asked"
+        );
+        // 8 s at 27 cycles a minute is the same bounce as 4 cycles.
+        assert_eq!(
+            RenderLength::Seconds(8.0).on_a_cycle(0.45),
+            RenderLength::Cycles(4.0).on_a_cycle(0.45)
         );
         assert_eq!(format_cycles(32.0), "32");
         assert_eq!(format_cycles(2.5), "2.50");

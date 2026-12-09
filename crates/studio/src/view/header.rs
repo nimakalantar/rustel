@@ -1,5 +1,4 @@
 use super::*;
-use rustel_transpiler::Language;
 
 /// Where the header drew its warning badge this frame, packed x/y/width, so
 /// the pointer can ask without replicating the header's flowing layout.
@@ -338,7 +337,7 @@ impl Widget for Header<'_, '_> {
         // buffer uses Rustel-only extensions, and stays `strudel` for pure
         // web-Strudel scores (including `register(...)`).
         let tag = if self.chrome.prebake.is_none() && !self.chrome.replay {
-            let language = Language::of_path(self.chrome.path).unwrap_or_default();
+            let language = crate::scenes::scene_language(self.chrome.path).unwrap_or_default();
             let dialect = if language == Language::Strudel && self.chrome.rustel_dialect {
                 "rustel"
             } else {

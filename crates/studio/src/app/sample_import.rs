@@ -6,7 +6,6 @@
 //! File > Consolidate samples.
 
 use super::*;
-use rustel_transpiler::Language;
 
 /// The paths in what looks like a drop, or `None` when it is ordinary text.
 ///
@@ -253,11 +252,19 @@ impl App {
         let root = self.scenes.directory().to_path_buf();
         let mut wanted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for scene in self.scenes.scores() {
-            for sound in rustel_runtime::sounds::in_score(&scene.editor.source()) {
+            let source = scene.editor.source();
+            let banks = rustel_runtime::sounds::banks_in_score(&source);
+            for sound in rustel_runtime::sounds::in_score(&source) {
                 let name = sound
                     .split_once(':')
                     .map_or(sound.as_str(), |(name, _)| name);
-                wanted.insert(name.to_owned());
+                // The bank the score plays the sound from is the one to
+                // copy: the first spelling the library knows.
+                let played = rustel_runtime::sounds::spellings(name, &banks)
+                    .into_iter()
+                    .find(|spelling| library.knows(spelling))
+                    .unwrap_or_else(|| name.to_owned());
+                wanted.insert(played);
             }
         }
         if wanted.is_empty() {
@@ -356,7 +363,7 @@ impl App {
                 if let Some(parent) = path.parent() {
                     remember(parent.display().to_string(), &mut specs);
                 }
-            } else if Language::of_path(path).is_some() {
+            } else if crate::scenes::scene_language(path).is_some() {
                 self.open_dropped_score(path);
                 opened += 1;
             } else if is_midi_path(path) {
@@ -1081,6 +1088,33 @@ mod tests {
             );
         }
 
+        /// Copy samples into the set takes the bank a `.bank()` sound plays
+        /// from, not a bank of the bare name.
+        #[test]
+        fn copying_samples_takes_the_bank_a_banked_sound_plays_from() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            let imported = tempfile::tempdir().expect("imported folder");
+            for bank in ["testkit_hit", "hit"] {
+                let folder = imported.path().join(bank);
+                std::fs::create_dir_all(&folder).expect("bank");
+                std::fs::write(folder.join("0.wav"), b"fixture").expect("sample");
+            }
+            let spec = imported.path().display().to_string();
+            assert_eq!(app.add_sample_sources(std::slice::from_ref(&spec)), 1);
+            app.settle_sample_sources();
+            app.scenes.current_mut().editor =
+                crate::editor::Editor::new("$: s(\"hit\").bank(\"testkit\")").expect("score");
+
+            app.consolidate_samples();
+            assert!(
+                directory.path().join("testkit_hit").join("0.wav").exists(),
+                "{}",
+                app.status
+            );
+            assert!(!directory.path().join("hit").exists());
+        }
+
         /// Alt+R on the samples browser opens the prompt that `r` opens on
         /// Settings > Samples, for the bank under the cursor. A heading does
         /// nothing, and a pinned bank has no such action. The chord uses the
@@ -1581,7 +1615,7 @@ mod tests {
         /// scene whatever language the current scene or Settings names.
         #[test]
         fn a_midi_drop_makes_a_strudel_scene_whatever_the_default_language() {
-            for default in Language::ALL {
+            for default in crate::scenes::SCENE_LANGUAGES {
                 let directory = tempfile::tempdir().expect("temp dir");
                 let mut app = crate::app::tests::support::app_over(directory.path());
                 app.ui_settings.default_language = default;
