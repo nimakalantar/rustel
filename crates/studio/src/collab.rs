@@ -42,8 +42,8 @@ pub enum CollabStatus {
 #[derive(Debug)]
 pub enum CollabEvent {
     Status(CollabStatus),
-    /// The session's text arrived: these edits replace the scene's with it.
-    Joined(Vec<ByteEdit>),
+    /// The session's text arrived: it replaces whatever the scene held.
+    Joined(String),
     /// Text other people typed.
     Edits(Vec<ByteEdit>),
     /// Someone came, left, or moved their caret.
@@ -65,6 +65,8 @@ pub trait Platform: Sync {
     fn default_server(&self) -> &'static str;
     /// A room name nobody else is likely to have picked.
     fn new_room(&self) -> String;
+    /// Whether `room`, a name or a link, names a room on `server`.
+    fn check(&self, server: &str, room: &str) -> Result<(), String>;
     /// Join `room`, a name or a link to it, on `server` as `name`.
     fn join(&self, server: &str, room: &str, name: String) -> Result<Box<dyn Session>, String>;
 }
@@ -95,6 +97,9 @@ pub trait Session {
     fn room(&self) -> &str;
     /// Where others join: a page to open, else the address to type.
     fn link(&self) -> &str;
+    /// The text as the session has it, to start over from when an edit
+    /// from it could not be placed.
+    fn text(&self) -> &str;
     /// Facts only this platform has, for the session panel.
     fn details(&self) -> Vec<(&'static str, String)>;
 }

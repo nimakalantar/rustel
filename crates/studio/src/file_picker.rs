@@ -322,6 +322,9 @@ pub struct FilePicker {
     pub browser: Option<Browser>,
     /// Whether there is anything to browse for: a name prompt has not.
     pub browsable: bool,
+    /// The field is text, not a path: Enter takes it as typed, empty
+    /// included, and `~` is not a home folder.
+    pub literal: bool,
     /// The choice is a folder: the browser offers the folder it is in.
     pub folders: bool,
 
@@ -356,6 +359,7 @@ impl FilePicker {
             home: home.to_path_buf(),
             browser: None,
             browsable: true,
+            literal: false,
             folders: false,
             error: None,
             scroll: std::cell::Cell::new(0),
@@ -377,6 +381,14 @@ impl FilePicker {
         let mut picker = Self::new(title, verb, Vec::new(), Path::new("."));
         picker.browsable = false;
         picker.label = "name";
+        picker
+    }
+
+    /// A prompt for words that go to other people or to a server, such as
+    /// a name: taken exactly as typed, since a `~` there is a character.
+    pub fn literal(title: &str, verb: &str) -> Self {
+        let mut picker = Self::text(title, verb);
+        picker.literal = true;
         picker
     }
 
@@ -657,6 +669,9 @@ impl FilePicker {
     pub fn choice(&self) -> Option<PickerChoice> {
         if self.typing {
             let typed = self.path.trim();
+            if self.literal {
+                return Some(PickerChoice::Typed(PathBuf::from(typed)));
+            }
             (!typed.is_empty()).then(|| PickerChoice::Typed(expand_home(typed)))
         } else if let Some(browser) = &self.browser {
             browser

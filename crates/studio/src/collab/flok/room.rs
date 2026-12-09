@@ -63,8 +63,9 @@ pub struct Received {
     pub edits: Vec<ByteEdit>,
     /// Who is here or where their caret is changed.
     pub peers_changed: bool,
-    /// The pane was bound by this frame: the editor takes its text.
-    pub bound: bool,
+    /// The pane was bound by this frame: its whole text, which replaces
+    /// whatever the scene held.
+    pub joined: Option<String>,
 }
 
 /// The pane this room asked for.
@@ -165,14 +166,35 @@ impl Room {
     }
 
     /// The frames a fresh connection starts with: what this document has,
-    /// and who this is.
+    /// and who this is. Only this Studio's own presence goes out: the
+    /// others' is the server's to send, and a copy kept from before a drop
+    /// would bring back people who left meanwhile.
     pub fn opening(&self) -> Vec<Vec<u8>> {
         let state = self.awareness.doc().transact().state_vector();
         let mut frames = vec![Message::Sync(SyncMessage::SyncStep1(state)).encode_v1()];
-        if let Ok(update) = self.awareness.update() {
-            frames.push(Message::Awareness(update).encode_v1());
-        }
+        frames.extend(self.presence_frame());
         frames
+    }
+
+    /// The connection dropped: the people in the room are unknown until
+    /// the server says again.
+    pub fn forget_peers(&mut self) -> bool {
+        let local = self.awareness.client_id();
+        let others = self
+            .awareness
+            .iter()
+            .map(|(client, _)| client)
+            .filter(|client| *client != local)
+            .collect::<Vec<_>>();
+        for client in others {
+            self.awareness.remove_state(client);
+        }
+        self.refresh_peers()
+    }
+
+    /// The pane's text as the editor should hold it.
+    pub fn text(&self) -> &str {
+        &self.mirror
     }
 
     /// Take one frame from the server.
@@ -189,20 +211,14 @@ impl Room {
         }
         if first_sync {
             received.replies.extend(self.bind());
-            received.bound = true;
-            let text = self.pane_text();
-            received.edits.push(ByteEdit {
-                at: 0,
-                delete: self.mirror.len(),
-                insert: text.clone(),
-            });
-            self.mirror = text;
+            self.mirror = self.pane_text();
+            received.joined = Some(self.mirror.clone());
             // What arrived with the first sync is in the mirror already.
             while self.changes.try_recv().is_ok() {}
         } else {
             received.edits = self.drain_changes();
         }
-        if presence || !received.edits.is_empty() || received.bound {
+        if presence || !received.edits.is_empty() || received.joined.is_some() {
             received.peers_changed = self.refresh_peers();
         }
         received
@@ -359,7 +375,16 @@ impl Room {
                     .find(|(_, target)| target.eq_ignore_ascii_case(&self.wish.target))
                 {
                     Some((id, _)) => (id.clone(), false),
-                    None => ((panes.len() + 1).to_string(), true),
+                    // After the highest number in use: a removed pane's
+                    // number may be gone while a later one is still there.
+                    None => {
+                        let highest = panes
+                            .iter()
+                            .filter_map(|(id, _)| id.parse::<u32>().ok())
+                            .max()
+                            .unwrap_or(0);
+                        ((highest + 1).to_string(), true)
+                    }
                 },
             }
         };
@@ -486,7 +511,9 @@ impl Room {
                     client: client.get(),
                     name: user
                         .name
-                        .filter(|name| !name.trim().is_empty())
+                        .as_deref()
+                        .map(shown_name)
+                        .filter(|name| !name.is_empty())
                         .unwrap_or_else(|| "someone".into()),
                     colour: user.color.unwrap_or_else(|| PALETTE[0].into()),
                     caret,
@@ -517,6 +544,18 @@ fn web_position(sticky: &StickyIndex, pane: &str) -> serde_json::Value {
         }
     }
     position
+}
+
+/// A name as the room may show it: one line with no control characters,
+/// at most 32 characters. It comes from someone else's client, and the
+/// terminal draws it.
+pub(crate) fn shown_name(name: &str) -> String {
+    name.chars()
+        .filter(|character| !character.is_control())
+        .take(32)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// Flok numbers panes `"1".."N"`; any other id sorts after them by name.
@@ -612,11 +651,17 @@ mod tests {
             let mut next_b = Vec::new();
             for frame in to_b.drain(..) {
                 let received = b.room.receive(&frame);
+                if let Some(text) = received.joined {
+                    b.editor = text;
+                }
                 b.take(received.edits);
                 next_a.extend(received.replies);
             }
             for frame in to_a.drain(..) {
                 let received = a.room.receive(&frame);
+                if let Some(text) = received.joined {
+                    a.editor = text;
+                }
                 a.take(received.edits);
                 next_b.extend(received.replies);
             }

@@ -169,9 +169,9 @@ fn chip_text(index: usize, chip: &SceneChip, renaming: Option<&str>) -> String {
     let badge = if let Some(collab) = &chip.collab {
         let icon = crate::terminal::symbol("◆");
         if collab.connected {
-            format!(" {icon}FLOK:{}", collab.peers)
+            format!(" {icon}{}", collab.people)
         } else {
-            format!(" {icon}FLOK…")
+            format!(" {icon}…")
         }
     } else if chip.web_compat {
         " WEB".to_owned()
@@ -902,8 +902,7 @@ mod tests {
         let chips = vec![
             SceneChip {
                 collab: Some(crate::view::CollabChip {
-                    room: "late-jam".into(),
-                    peers: 2,
+                    people: 2,
                     connected: true,
                 }),
                 web_compat: true,
@@ -929,10 +928,7 @@ mod tests {
 
         let hits = scene_strip_hits(area, &chips);
         let text = text_of(&buffer);
-        assert!(
-            text.contains("FLOK:2"),
-            "expected FLOK peer badge in {text}"
-        );
+        assert!(text.contains("◆2"), "expected the room badge in {text}");
         assert!(text.contains("WEB"), "expected WEB badge in {text}");
         assert_eq!(
             buffer.cell((hits[0].x, 0)).expect("collab tab cell").bg,

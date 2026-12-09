@@ -934,9 +934,14 @@ impl App {
                 picker.offer(&self.scenes.name());
                 picker
             }
-            SetPrompt::JoinFlok => FilePicker::naming("join a room (its name or link)", "joins it"),
+            SetPrompt::JoinFlok => {
+                let mut picker = FilePicker::literal("join a room (its name or link)", "joins it");
+                picker.label = "room";
+                picker
+            }
             SetPrompt::FlokName => {
-                let mut picker = FilePicker::naming("your name in the room", "joins the room");
+                let mut picker = FilePicker::literal("your name in the room", "joins the room");
+                picker.label = "name";
                 if let Some(name) = self.prefs.flok_name.as_deref() {
                     picker.offer(name);
                 }
@@ -950,7 +955,8 @@ impl App {
                 picker
             }
             SetPrompt::RoomServer => {
-                let mut picker = FilePicker::text("room server", "makes new rooms there");
+                let mut picker = FilePicker::literal("room server", "makes new rooms there");
+                picker.label = "address";
                 picker.offer(&self.collab_server());
                 picker
             }

@@ -329,8 +329,8 @@ impl RecordingChip {
 /// Live Flok collaboration metadata shown on a scene chip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CollabChip {
-    pub room: String,
-    pub peers: usize,
+    /// Everyone in the room, this person included.
+    pub people: usize,
     pub connected: bool,
 }
 

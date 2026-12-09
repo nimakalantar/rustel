@@ -389,7 +389,8 @@ fn draw_peers(
             continue;
         };
         let label = format!(" {} ", peer.name);
-        let width = u16::try_from(label.chars().count()).unwrap_or(u16::MAX);
+        let width = u16::try_from(unicode_width::UnicodeWidthStr::width(label.as_str()))
+            .unwrap_or(u16::MAX);
         let mut x = x;
         while let Some(&(_, _, to)) = tags
             .iter()

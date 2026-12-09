@@ -565,7 +565,7 @@ impl Editor {
                 self.vim_escape()?;
                 // A shared text's history is the room's: its depth is not known here.
                 let steps = if self.history_is_shared() {
-                    count
+                    count.min(super::MAX_SHARED_STEPS)
                 } else {
                     count.min(self.redo_depth())
                 };
@@ -985,7 +985,7 @@ impl Editor {
     fn vim_undo(&mut self, count: usize) -> Result<(), EditorError> {
         // A shared text's history is the room's: its depth is not known here.
         let steps = if self.history_is_shared() {
-            count
+            count.min(super::MAX_SHARED_STEPS)
         } else {
             count.min(self.undo_depth())
         };

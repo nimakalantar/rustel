@@ -624,8 +624,11 @@ impl App {
                 update.source.len()
             ),
         );
-        // A Flok room plays every press, even one that changes nothing here.
-        self.share_evaluation(scene, &update.source, update.source_kind);
+        // A room plays every press, even one that changes nothing here. A
+        // typing pause or a watched file stays here: nobody pressed anything.
+        if update.explicit {
+            self.share_evaluation(scene, &update.source, update.source_kind);
+        }
         if update.explicit && !after_prebake {
             // Nothing to install: the sounding score is already this one, byte
             // for byte. Said rather than silently dropped, because pressing

@@ -2014,17 +2014,8 @@ impl ReferenceView<'_> {
         // Drawing consumes the same lines hit-testing and copying read, from
         // the one producer, so the three can never disagree about what sits
         // on a row.
-        let mut lines = entry_body(entry, width);
+        let lines = self.panel.entry_lines(entry, width);
         let rustel_only_compat = self.panel.web_strudel_compat && entry.is_rustel_only();
-        if rustel_only_compat {
-            let notice = BodyLine {
-                text: "[Rustel only] unavailable in web Strudel / Flok collab".to_owned(),
-                kind: BodyKind::Origin,
-                code: Vec::new(),
-            };
-            let insert_at = usize::from(!lines.is_empty());
-            lines.insert(insert_at, notice);
-        }
         let body = entry_body_area(inner);
         let max_scroll = lines.len().saturating_sub(usize::from(body.height)) as u16;
         let scroll = scroll.min(max_scroll);

@@ -21,8 +21,6 @@ pub struct FlokTarget {
     pub web_url: Option<String>,
     /// Room / session identifier (e.g. `my-jam`).
     pub room: String,
-    /// Compact human-readable label (e.g. `flok.cc/s/my-jam`).
-    pub display: String,
     /// Optional explicit Flok pane document ID (e.g. `"1"` or `"2"`).
     /// When `None`, the client selects an existing `"strudel"` pane or
     /// creates one once synced.
@@ -150,7 +148,6 @@ fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
         .or_else(|| parsed.fragment().and_then(extract_doc_id_from_kv))
         .filter(|id| !id.is_empty());
 
-    let display = format!("{host_port}/s/{room}");
     Ok(FlokTarget {
         ws_url: format!("{ws_scheme}://{host_port}{ws_path}"),
         pubsub_url: flok.then(|| format!("{ws_scheme}://{host_port}/pubsub")),
@@ -159,7 +156,6 @@ fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
             format!("{scheme}://{host_port}/s/{room}")
         }),
         room,
-        display,
         doc_id,
         target: DEFAULT_FLOK_TARGET.to_owned(),
     })
@@ -199,7 +195,6 @@ mod tests {
             .expect("valid flok URL");
         assert_eq!(target.ws_url, "wss://flok.cc/doc/my-jam");
         assert_eq!(target.room, "my-jam");
-        assert_eq!(target.display, "flok.cc/s/my-jam");
         assert_eq!(target.doc_id, None);
         assert_eq!(target.target, "strudel");
     }
@@ -210,7 +205,6 @@ mod tests {
             parse_flok_target("https://flok.cc", "late_night-01").expect("valid bare room");
         assert_eq!(target.ws_url, "wss://flok.cc/doc/late_night-01");
         assert_eq!(target.room, "late_night-01");
-        assert_eq!(target.display, "flok.cc/s/late_night-01");
     }
 
     #[test]

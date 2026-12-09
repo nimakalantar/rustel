@@ -480,7 +480,9 @@ impl App {
             self.leave_answer = self.leave_armed.take();
         }
         let result = self.route_terminal_event(terminal_event, true);
-        self.leave_answer = None;
+        if let Some(asked) = self.leave_answer.take() {
+            self.call_off_leave(asked);
+        }
         if let Some(status) = quit_status {
             self.call_off_quit(&status);
         }

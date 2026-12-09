@@ -5,16 +5,20 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::link::{Down, Link, Up};
-use super::room::{EvalMessage, PaneWish, Room};
+use super::room::{EvalMessage, PaneWish, Room, shown_name};
 use super::target::FlokTarget;
 use crate::collab::{ByteEdit, CollabEvent, CollabStatus, Peer};
+
+const WAITING: usize = 1024;
 
 pub struct CollabSession {
     pub target: FlokTarget,
     pub status: CollabStatus,
     room: Room,
     link: Link,
-    /// Messages the link had no room for, sent first next time.
+    /// Document frames the link had no room for, sent first next time. At
+    /// most `WAITING` of them: past that the socket is stuck, and its
+    /// reconnect resyncs the whole document anyway.
     waiting: VecDeque<Up>,
     eval_topic: String,
 }
@@ -64,6 +68,9 @@ impl CollabSession {
         while let Some(down) = self.link.try_recv() {
             match down {
                 Down::DocOpened => {
+                    // What waited was for the last connection: the resync
+                    // that opens this one carries it.
+                    self.waiting.clear();
                     for frame in self.room.opening() {
                         self.send(Up::Doc(frame));
                     }
@@ -76,9 +83,9 @@ impl CollabSession {
                     for reply in received.replies {
                         self.send(Up::Doc(reply));
                     }
-                    if received.bound {
+                    if let Some(text) = received.joined {
                         self.set_status(CollabStatus::Connected, &mut events);
-                        events.push(CollabEvent::Joined(received.edits));
+                        events.push(CollabEvent::Joined(text));
                     } else if !received.edits.is_empty() {
                         events.push(CollabEvent::Edits(received.edits));
                     }
@@ -88,6 +95,9 @@ impl CollabSession {
                 }
                 Down::DocClosed(reason) => {
                     self.set_status(CollabStatus::Reconnecting(reason), &mut events);
+                    if self.room.forget_peers() {
+                        events.push(CollabEvent::Peers);
+                    }
                 }
                 Down::Published {
                     topic,
@@ -102,7 +112,7 @@ impl CollabSession {
                     };
                     if Some(message.doc_id.as_str()) == self.room.pane_id() {
                         events.push(CollabEvent::Evaluated {
-                            user: message.user,
+                            user: shown_name(&message.user),
                             body: message.body,
                         });
                     }
@@ -154,10 +164,9 @@ impl CollabSession {
         self.send(Up::Publish { topic, message });
     }
 
-    /// Leave the room.
-    pub fn disconnect(mut self) {
-        let farewell = self.room.leaving();
-        self.link.close(farewell);
+    /// Leave the room, saying goodbye so the others drop this caret at once.
+    pub fn disconnect(self) {
+        drop(self);
     }
 
     fn send_update(&mut self, frame: Vec<u8>) {
@@ -168,13 +177,20 @@ impl CollabSession {
 
     fn send(&mut self, message: Up) {
         if !self.waiting.is_empty() {
-            self.waiting.push_back(message);
+            self.wait(message);
             self.flush();
             return;
         }
         if let Err(message) = self.link.send(message) {
-            self.waiting.push_back(message);
+            self.wait(message);
         }
+    }
+
+    fn wait(&mut self, message: Up) {
+        if self.waiting.len() >= WAITING {
+            self.waiting.clear();
+        }
+        self.waiting.push_back(message);
     }
 
     fn flush(&mut self) {
@@ -191,5 +207,12 @@ impl CollabSession {
             self.status = status.clone();
             events.push(CollabEvent::Status(status));
         }
+    }
+}
+
+impl Drop for CollabSession {
+    fn drop(&mut self) {
+        let farewell = self.room.leaving();
+        self.link.close(farewell);
     }
 }

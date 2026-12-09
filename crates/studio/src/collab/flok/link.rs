@@ -1,28 +1,34 @@
-//! The network side of a Flok room: one thread that holds the document
-//! socket and the evaluation socket, and passes their messages to and from
-//! the interface over bounded channels. It knows the framing, not the
+//! The network side of a Flok room: a thread for the document socket and
+//! one for the evaluation socket, each passing its messages to and from
+//! the interface over bounded channels. They know the framing, not the
 //! document.
 
 use std::io::ErrorKind;
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
-use std::thread::{self, JoinHandle};
-
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message as Frame, WebSocket};
 
 /// Room for typing bursts and a slow frame, without unbounded growth.
 const CAPACITY: usize = 256;
-/// How long one read waits, so both sockets and the outbox stay responsive.
+/// How long one read waits, so the outbox stays responsive.
 const POLL: Duration = Duration::from_millis(10);
+/// A server that does not answer within this long is retried later.
+const CONNECT_WAIT: Duration = Duration::from_secs(5);
+/// A send that cannot finish within this long means the socket is dead.
+const WRITE_WAIT: Duration = Duration::from_secs(1);
 /// The Yjs client's backoff: 100 ms doubling, at most 2.5 s.
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_millis(2500);
-/// A socket that has said nothing for this long is gone. The server pings
-/// every 30 s.
+/// A socket that has said nothing for this long is gone. Flok's servers
+/// ping every 30 s.
 const SILENT_LIMIT: Duration = Duration::from_secs(45);
 
 type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
@@ -32,10 +38,9 @@ pub enum Up {
     /// A document frame. Dropped while the socket is down: the next
     /// connection resyncs the whole document anyway.
     Doc(Vec<u8>),
-    /// An evaluation for the room, `{topic, msg}`.
+    /// An evaluation for the room, `{topic, msg}`. Dropped while the
+    /// evaluation socket is down, as the web editor drops it.
     Publish { topic: String, message: Value },
-    /// Say goodbye with this frame, then close.
-    Leave(Option<Vec<u8>>),
 }
 
 /// From the network.
@@ -43,7 +48,7 @@ pub enum Down {
     /// The document socket is open: the room owes its opening frames.
     DocOpened,
     Doc(Vec<u8>),
-    /// The document socket dropped; it is retried.
+    /// The document socket dropped or could not open; it is retried.
     DocClosed(String),
     /// A message on a subscribed topic.
     Published {
@@ -54,38 +59,64 @@ pub enum Down {
 }
 
 pub struct Link {
-    up: SyncSender<Up>,
+    doc: SyncSender<Outgoing>,
+    pubsub: Option<SyncSender<Outgoing>>,
     down: Receiver<Down>,
-    worker: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
+}
+
+enum Outgoing {
+    Frame(Frame),
+    /// Send this frame, close, and end the thread.
+    Leave(Option<Vec<u8>>),
 }
 
 impl Link {
-    /// Start the thread. `topics` are subscribed on every evaluation
+    /// Start the threads. `topics` are subscribed on every evaluation
     /// connection.
     pub fn start(
         doc_url: String,
         pubsub_url: Option<String>,
         topics: Vec<String>,
     ) -> std::io::Result<Self> {
-        let (up, outbox) = sync_channel(CAPACITY);
         let (inbox, down) = sync_channel(CAPACITY);
-        let worker = thread::Builder::new()
-            .name("studio-flok".into())
-            .spawn(move || run(&doc_url, pubsub_url.as_deref(), &topics, &outbox, &inbox))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let doc = spawn(doc_url, Kind::Doc, inbox.clone(), stop.clone())?;
+        let pubsub = match pubsub_url {
+            Some(url) => Some(spawn(url, Kind::PubSub(topics), inbox, stop.clone())?),
+            None => None,
+        };
         Ok(Self {
-            up,
+            doc,
+            pubsub,
             down,
-            worker: Some(worker),
+            stop,
         })
     }
 
     /// Queue a message. A full queue hands it back to retry next frame.
     pub fn send(&self, message: Up) -> Result<(), Up> {
-        match self.up.try_send(message) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(message)) => Err(message),
-            // The thread is gone; nothing will carry it.
-            Err(TrySendError::Disconnected(_)) => Ok(()),
+        match message {
+            Up::Doc(frame) => match self
+                .doc
+                .try_send(Outgoing::Frame(Frame::Binary(frame.into())))
+            {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => Ok(()),
+                Err(TrySendError::Full(Outgoing::Frame(Frame::Binary(bytes)))) => {
+                    Err(Up::Doc(bytes.to_vec()))
+                }
+                Err(TrySendError::Full(_)) => Ok(()),
+            },
+            Up::Publish { topic, message } => {
+                let Some(pubsub) = &self.pubsub else {
+                    return Ok(());
+                };
+                let publish =
+                    json!({ "type": "publish", "payload": { "topic": topic, "msg": message } });
+                // An evaluation that cannot go now is not worth sending late.
+                let _ = pubsub.try_send(Outgoing::Frame(Frame::Text(publish.to_string().into())));
+                Ok(())
+            }
         }
     }
 
@@ -93,12 +124,15 @@ impl Link {
         self.down.try_recv().ok()
     }
 
-    /// Say goodbye. The thread closes the sockets and ends on its own; it
-    /// is not waited for, because a connect in progress can take as long
-    /// as the network does.
+    /// Say goodbye and let the threads end. They are not waited for: a
+    /// connect in progress can take as long as its timeout.
     pub fn close(&mut self, farewell: Option<Vec<u8>>) {
-        if self.worker.take().is_some() {
-            let _ = self.up.try_send(Up::Leave(farewell));
+        if self.stop.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = self.doc.try_send(Outgoing::Leave(farewell));
+        if let Some(pubsub) = &self.pubsub {
+            let _ = pubsub.try_send(Outgoing::Leave(None));
         }
     }
 }
@@ -109,171 +143,223 @@ impl Drop for Link {
     }
 }
 
-struct Channel {
-    url: String,
-    socket: Option<Socket>,
-    retry_at: Instant,
-    failures: u32,
-    heard: Instant,
+#[derive(Clone)]
+enum Kind {
+    Doc,
+    /// The evaluation channel, with the topics it subscribes to.
+    PubSub(Vec<String>),
 }
 
-impl Channel {
-    fn new(url: String) -> Self {
-        let now = Instant::now();
-        Self {
-            url,
-            socket: None,
-            retry_at: now,
-            failures: 0,
-            heard: now,
-        }
-    }
+fn spawn(
+    url: String,
+    kind: Kind,
+    inbox: SyncSender<Down>,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<SyncSender<Outgoing>> {
+    let (outbox_sender, outbox) = sync_channel(CAPACITY);
+    let name = match kind {
+        Kind::Doc => "studio-room-doc",
+        Kind::PubSub(_) => "studio-room-eval",
+    };
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || run(&url, &kind, &outbox, &inbox, &stop))?;
+    Ok(outbox_sender)
+}
 
-    /// Connect when the backoff allows. True when this call opened it.
-    fn connect(&mut self) -> bool {
-        if self.socket.is_some() || Instant::now() < self.retry_at {
-            return false;
-        }
-        match tungstenite::connect(self.url.as_str()) {
-            Ok((mut socket, _)) => {
-                set_read_timeout(socket.get_mut(), POLL);
-                self.socket = Some(socket);
-                self.failures = 0;
-                self.heard = Instant::now();
-                true
-            }
-            Err(_) => {
-                self.drop_socket();
-                false
-            }
-        }
-    }
-
-    fn drop_socket(&mut self) {
-        self.socket = None;
-        self.failures = self.failures.saturating_add(1);
-        let backoff = FIRST_RETRY
-            .saturating_mul(1 << self.failures.min(5))
-            .min(LAST_RETRY);
-        self.retry_at = Instant::now() + backoff;
-    }
-
-    fn send(&mut self, frame: Frame) {
-        if let Some(socket) = self.socket.as_mut()
-            && socket.send(frame).is_err()
-        {
-            self.drop_socket();
-        }
-    }
-
-    /// One read. `Err` means the socket dropped.
-    fn read(&mut self) -> Result<Option<Frame>, String> {
-        let Some(socket) = self.socket.as_mut() else {
-            return Ok(None);
-        };
-        let result = socket.read();
-        // A pong the library queued goes out now.
-        let _ = socket.flush();
-        match result {
-            Ok(Frame::Close(_)) => Err("closed by the server".into()),
-            Ok(frame) => {
-                self.heard = Instant::now();
-                Ok(Some(frame))
-            }
-            Err(tungstenite::Error::Io(error))
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-            {
-                if self.heard.elapsed() > SILENT_LIMIT {
-                    Err("no answer for 45 s".into())
-                } else {
-                    Ok(None)
+/// One socket's life: connect with backoff, carry frames both ways, and
+/// report when it drops.
+fn run(
+    url: &str,
+    kind: &Kind,
+    outbox: &Receiver<Outgoing>,
+    inbox: &SyncSender<Down>,
+    stop: &AtomicBool,
+) {
+    let mut socket: Option<Socket> = None;
+    let mut failures = 0u32;
+    let mut retry_at = Instant::now();
+    let mut heard = Instant::now();
+    // A drop is said once, until the next connection.
+    let mut said_down = false;
+    loop {
+        if socket.is_none() {
+            // Nothing can go out: frames meant for this connection are
+            // dropped, and the next one starts from a resync.
+            loop {
+                match outbox.try_recv() {
+                    Ok(Outgoing::Frame(_)) => {}
+                    Ok(Outgoing::Leave(_)) | Err(TryRecvError::Disconnected) => return,
+                    Err(TryRecvError::Empty) => break,
                 }
             }
-            Err(error) => Err(error.to_string()),
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            if Instant::now() < retry_at {
+                thread::sleep(POLL);
+                continue;
+            }
+            match open(url) {
+                Ok(mut opened) => {
+                    failures = 0;
+                    heard = Instant::now();
+                    said_down = false;
+                    let announced = match kind {
+                        Kind::Doc => inbox.send(Down::DocOpened).is_ok(),
+                        Kind::PubSub(topics) => {
+                            let state = json!({ "type": "state", "payload": { "topics": topics } });
+                            opened.send(Frame::Text(state.to_string().into())).is_ok()
+                        }
+                    };
+                    if !announced {
+                        return;
+                    }
+                    socket = Some(opened);
+                }
+                Err(reason) => {
+                    failures = failures.saturating_add(1);
+                    retry_at = Instant::now() + backoff(failures);
+                    if !said_down && matches!(kind, Kind::Doc) {
+                        said_down = true;
+                        if inbox.send(Down::DocClosed(reason)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            continue;
         }
-    }
-}
+        let Some(open_socket) = socket.as_mut() else {
+            continue;
+        };
 
-fn run(
-    doc_url: &str,
-    pubsub_url: Option<&str>,
-    topics: &[String],
-    outbox: &Receiver<Up>,
-    inbox: &SyncSender<Down>,
-) {
-    let mut doc = Channel::new(doc_url.to_owned());
-    let mut pubsub = pubsub_url.map(|url| Channel::new(url.to_owned()));
-    loop {
-        if doc.connect() && inbox.send(Down::DocOpened).is_err() {
-            return;
-        }
-        if let Some(pubsub) = pubsub.as_mut()
-            && pubsub.connect()
-        {
-            let state = json!({ "type": "state", "payload": { "topics": topics } });
-            pubsub.send(Frame::Text(state.to_string().into()));
-        }
-
+        let mut dropped: Option<String> = None;
         loop {
             match outbox.try_recv() {
-                Ok(Up::Doc(frame)) => doc.send(Frame::Binary(frame.into())),
-                Ok(Up::Publish { topic, message }) => {
-                    if let Some(pubsub) = pubsub.as_mut() {
-                        let publish = json!({ "type": "publish", "payload": { "topic": topic, "msg": message } });
-                        pubsub.send(Frame::Text(publish.to_string().into()));
+                Ok(Outgoing::Frame(frame)) => {
+                    if let Err(error) = open_socket.send(frame) {
+                        dropped = Some(error.to_string());
+                        break;
                     }
                 }
-                Ok(Up::Leave(farewell)) => {
+                Ok(Outgoing::Leave(farewell)) => {
                     if let Some(frame) = farewell {
-                        doc.send(Frame::Binary(frame.into()));
+                        let _ = open_socket.send(Frame::Binary(frame.into()));
                     }
-                    close(&mut doc);
-                    if let Some(pubsub) = pubsub.as_mut() {
-                        close(pubsub);
-                    }
+                    let _ = open_socket.close(None);
+                    let _ = open_socket.flush();
                     return;
                 }
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
-        }
-
-        let was_open = doc.socket.is_some();
-        match doc.read() {
-            Ok(Some(Frame::Binary(bytes))) => {
-                // A full inbox waits here: the interface drains it every
-                // frame, and a document frame must never be dropped.
-                if inbox.send(Down::Doc(bytes.to_vec())).is_err() {
-                    return;
-                }
-            }
-            Ok(_) => {}
-            Err(reason) => {
-                doc.drop_socket();
-                if was_open && inbox.send(Down::DocClosed(reason)).is_err() {
+                Err(TryRecvError::Disconnected) => {
+                    let _ = open_socket.close(None);
+                    let _ = open_socket.flush();
                     return;
                 }
             }
         }
 
-        if let Some(pubsub) = pubsub.as_mut() {
-            match pubsub.read() {
-                Ok(Some(Frame::Text(text))) => {
+        if dropped.is_none() {
+            let result = open_socket.read();
+            // A pong the library queued goes out now.
+            let _ = open_socket.flush();
+            match result {
+                Ok(Frame::Binary(bytes)) => {
+                    heard = Instant::now();
+                    // A full inbox waits here: the interface drains it every
+                    // frame, and a document frame must never be dropped.
+                    if matches!(kind, Kind::Doc) && inbox.send(Down::Doc(bytes.to_vec())).is_err() {
+                        return;
+                    }
+                }
+                Ok(Frame::Text(text)) => {
+                    heard = Instant::now();
                     if let Some(down) = published(&text)
                         && inbox.send(down).is_err()
                     {
                         return;
                     }
                 }
-                Ok(_) => {}
-                Err(_) => pubsub.drop_socket(),
+                Ok(Frame::Close(_)) => dropped = Some("closed by the server".into()),
+                Ok(_) => heard = Instant::now(),
+                Err(tungstenite::Error::Io(error))
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    if heard.elapsed() > SILENT_LIMIT {
+                        dropped = Some("no answer for 45 s".into());
+                    }
+                }
+                Err(error) => dropped = Some(error.to_string()),
             }
         }
 
-        if doc.socket.is_none() && pubsub.as_ref().is_none_or(|p| p.socket.is_none()) {
-            thread::sleep(POLL);
+        if let Some(reason) = dropped {
+            socket = None;
+            failures = failures.saturating_add(1);
+            retry_at = Instant::now() + backoff(failures);
+            if matches!(kind, Kind::Doc) {
+                said_down = true;
+                if inbox.send(Down::DocClosed(reason)).is_err() {
+                    return;
+                }
+            }
         }
     }
+}
+
+/// Connect with a time limit on every step: the TCP connect, the TLS and
+/// WebSocket handshake, and each send after it.
+fn open(url: &str) -> Result<Socket, String> {
+    let request = url
+        .into_client_request()
+        .map_err(|error| error.to_string())?;
+    let uri = request.uri();
+    let host = uri.host().ok_or("the address has no host")?.to_owned();
+    let port = uri
+        .port_u16()
+        .unwrap_or(if uri.scheme_str() == Some("wss") {
+            443
+        } else {
+            80
+        });
+    let addresses = (host.trim_matches(['[', ']']), port)
+        .to_socket_addrs()
+        .map_err(|error| format!("{host}: {error}"))?;
+    let mut last = format!("{host}: no address");
+    let mut stream = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, CONNECT_WAIT) {
+            Ok(connected) => {
+                stream = Some(connected);
+                break;
+            }
+            Err(error) => last = format!("{host}: {error}"),
+        }
+    }
+    let stream = stream.ok_or(last)?;
+    let timeouts = |stream: &TcpStream, read: Duration| {
+        stream
+            .set_read_timeout(Some(read))
+            .and_then(|()| stream.set_write_timeout(Some(WRITE_WAIT)))
+            .map_err(|error| error.to_string())
+    };
+    timeouts(&stream, CONNECT_WAIT)?;
+    let (mut socket, _) =
+        tungstenite::client_tls(request, stream).map_err(|error| error.to_string())?;
+    let tcp = match socket.get_mut() {
+        MaybeTlsStream::Plain(tcp) => tcp,
+        MaybeTlsStream::Rustls(tls) => &mut tls.sock,
+        _ => return Ok(socket),
+    };
+    timeouts(tcp, POLL)?;
+    Ok(socket)
+}
+
+fn backoff(failures: u32) -> Duration {
+    FIRST_RETRY
+        .saturating_mul(1 << failures.min(5))
+        .min(LAST_RETRY)
 }
 
 /// `{"type":"publish","payload":{"topic","message","publisher","fromMe"}}`.
@@ -291,23 +377,6 @@ fn published(text: &str) -> Option<Down> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
     })
-}
-
-fn close(channel: &mut Channel) {
-    if let Some(socket) = channel.socket.as_mut() {
-        let _ = socket.close(None);
-        let _ = socket.flush();
-    }
-    channel.socket = None;
-}
-
-fn set_read_timeout(stream: &mut MaybeTlsStream<TcpStream>, timeout: Duration) {
-    let tcp = match stream {
-        MaybeTlsStream::Plain(tcp) => tcp,
-        MaybeTlsStream::Rustls(tls) => &mut tls.sock,
-        _ => return,
-    };
-    let _ = tcp.set_read_timeout(Some(timeout));
 }
 
 #[cfg(test)]

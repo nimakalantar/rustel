@@ -29,6 +29,12 @@ impl Platform for Flok {
         format!("rustel-{}", super::room_suffix())
     }
 
+    fn check(&self, server: &str, room: &str) -> Result<(), String> {
+        parse_flok_target(server, room)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     fn join(&self, server: &str, room: &str, name: String) -> Result<Box<dyn Session>, String> {
         let target = parse_flok_target(server, room).map_err(|error| error.to_string())?;
         let session = CollabSession::connect(target, name)
@@ -63,7 +69,7 @@ impl Session for CollabSession {
     }
 
     fn leave(self: Box<Self>) {
-        self.disconnect();
+        CollabSession::disconnect(*self);
     }
 
     fn status(&self) -> &CollabStatus {
@@ -96,6 +102,10 @@ impl Session for CollabSession {
             .web_url
             .as_deref()
             .unwrap_or(&self.target.ws_url)
+    }
+
+    fn text(&self) -> &str {
+        self.state().text()
     }
 
     fn details(&self) -> Vec<(&'static str, String)> {

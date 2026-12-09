@@ -148,8 +148,7 @@ impl App {
     pub(super) fn collab_chip_for(&self, id: SceneId) -> Option<CollabChip> {
         let shared = self.collab_sessions.get(&id)?;
         Some(CollabChip {
-            room: shared.session.room().to_owned(),
-            peers: shared.session.peers().len(),
+            people: shared.session.peers().len() + 1,
             connected: *shared.session.status() == CollabStatus::Connected,
         })
     }
@@ -271,6 +270,8 @@ impl App {
         if raw.is_empty() {
             return Err("type a room name or link".into());
         }
+        // Checked here, where the room can still be retyped.
+        self.collab_platform().check(&self.collab_server(), raw)?;
         self.pending_session = Some(PendingSession::Join(raw.to_owned()));
         self.open_set_prompt(SetPrompt::FlokName);
         Ok(())
@@ -329,7 +330,16 @@ impl App {
         }
         let session = platform.join(&server, room, name)?;
         if !reuse_current {
+            let before = self.scenes.current().id;
             self.new_scene(false);
+            // The room's text replaces the scene's: never another scene's.
+            if self.scenes.current().id == before {
+                session.leave();
+                return Err(format!(
+                    "could not open a scene for the room: {}",
+                    self.status
+                ));
+            }
             if self.scenes.current().language() != Language::Strudel {
                 self.set_scene_language(Language::Strudel);
             }
@@ -362,32 +372,11 @@ impl App {
         Ok(())
     }
 
-    /// Leave the session of the scene `id`. The scene keeps its text.
-    fn leave_collab(&mut self, id: SceneId) {
-        let Some(shared) = self.collab_sessions.remove(&id) else {
-            return;
-        };
-        let link = shared.session.link().to_owned();
-        shared.session.leave();
-        if let Some(scene) = self.scenes.get_mut(id) {
-            scene.web_strudel_compat = false;
-            scene.editor.share_history(false);
-        }
-        self.sync_reference_compat();
-        self.lint_pending = true;
-        self.log
-            .push(LogLevel::Info, "session", format!("left {link}"));
-        self.dirty_frame = true;
-    }
-
-    /// Whether closing the scene `id` must ask first: it leaves a session,
-    /// which the others notice. The second close in a row confirms.
+    /// Whether closing the scene `id` must ask first: it leaves a room,
+    /// which the others notice. The second close in a row confirms, and
+    /// the room is left once the tab has really closed.
     pub(super) fn closing_leaves_session(&mut self, id: SceneId) -> bool {
-        if !self.collab_sessions.contains_key(&id) {
-            return false;
-        }
-        if self.leave_answer == Some(id) {
-            self.leave_collab(id);
+        if !self.collab_sessions.contains_key(&id) || self.leave_answer == Some(id) {
             return false;
         }
         self.leave_armed = Some(id);
@@ -470,10 +459,23 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Leave the session of a scene that is gone.
+    /// Leave the room of a scene that is gone.
     pub(super) fn detach_collab_scene(&mut self, id: SceneId) {
         if let Some(shared) = self.collab_sessions.remove(&id) {
+            let link = shared.session.link().to_owned();
             shared.session.leave();
+            self.log
+                .push(LogLevel::Info, "session", format!("left {link}"));
+        }
+    }
+
+    /// A close that asked was answered with something else: say so, as a
+    /// quit that was called off does.
+    pub(super) fn call_off_leave(&mut self, asked: SceneId) {
+        let still_open = self.scenes.get(asked).is_some();
+        if self.leave_armed.is_none() && still_open && self.collab_sessions.contains_key(&asked) {
+            self.status = "still in the room".into();
+            self.dirty_frame = true;
         }
     }
 
@@ -558,8 +560,8 @@ impl App {
                 );
             }
             CollabEvent::Status(CollabStatus::Connecting) | CollabEvent::Peers => {}
-            CollabEvent::Joined(edits) => {
-                self.apply_room_edits(id, edits);
+            CollabEvent::Joined(text) => {
+                self.take_room_text(id, &text);
                 let name = self
                     .collab_sessions
                     .get(&id)
@@ -583,7 +585,9 @@ impl App {
         }
     }
 
-    /// Put text from the session into the scene, each edit where it was made.
+    /// Put text from the room into the scene, each edit where it was made.
+    /// An edit the editor cannot place starts the scene over from the
+    /// room's whole text, so the two never drift apart.
     fn apply_room_edits(&mut self, id: SceneId, edits: Vec<ByteEdit>) {
         if edits.is_empty() {
             return;
@@ -592,6 +596,7 @@ impl App {
         let Some(scene) = self.scenes.get_mut(id) else {
             return;
         };
+        let mut placed = true;
         for edit in edits {
             let transaction = Transaction {
                 edits: vec![Edit {
@@ -601,18 +606,77 @@ impl App {
                 selection_after: None,
                 origin: EditOrigin::Programmatic,
             };
-            if let Err(error) = scene.editor.apply_transaction(transaction, moment) {
-                self.log.push(
-                    LogLevel::Warn,
-                    "session",
-                    format!("an edit from the session did not apply: {error}"),
-                );
+            if scene.editor.apply_transaction(transaction, moment).is_err() {
+                placed = false;
                 break;
             }
         }
+        if !placed {
+            let text = self
+                .collab_sessions
+                .get(&id)
+                .map(|shared| shared.session.text().to_owned())
+                .unwrap_or_default();
+            self.log.push(
+                LogLevel::Warn,
+                "session",
+                "an edit from the room did not fit here - took the room's whole text",
+            );
+            self.take_room_text(id, &text);
+            return;
+        }
+        self.after_room_text(id);
+    }
+
+    /// Replace the scene's text with the room's. The caret stays where it
+    /// was when that is still a place in the text, else goes to the start.
+    fn take_room_text(&mut self, id: SceneId, text: &str) {
+        let moment = self.moment();
+        let Some(scene) = self.scenes.get_mut(id) else {
+            return;
+        };
+        let length = scene.editor.document().len_bytes();
+        let caret = scene.editor.primary_selection().head.0;
+        let caret = if caret <= text.len() && text.is_char_boundary(caret) {
+            caret
+        } else {
+            0
+        };
+        let replace = |caret: usize| Transaction {
+            edits: vec![Edit {
+                range: ByteOffset(0)..ByteOffset(length),
+                insert: text.to_owned(),
+            }],
+            selection_after: Some(crate::editor::SelectionSet::single(ByteOffset(caret))),
+            origin: EditOrigin::Programmatic,
+        };
+        // A caret inside a cluster is no place either: the start always is.
+        if scene
+            .editor
+            .apply_transaction(replace(caret), moment)
+            .is_err()
+            && let Err(error) = scene.editor.apply_transaction(replace(0), moment)
+        {
+            self.log.push(
+                LogLevel::Error,
+                "session",
+                format!("the room's text did not load: {error}"),
+            );
+            return;
+        }
+        self.after_room_text(id);
+    }
+
+    /// The bookkeeping after the room changed the scene's text.
+    fn after_room_text(&mut self, id: SceneId) {
+        let Some(scene) = self.scenes.get_mut(id) else {
+            return;
+        };
+        // A Vim Normal caret must stay on a character after the text moved.
+        let _ = scene.editor.normalize_after_input();
         scene.dirty = true;
         let revision = scene.editor.revision();
-        // The session has this text: it came from there.
+        // The room has this text: it came from there.
         if let Some(shared) = self.collab_sessions.get_mut(&id) {
             shared.pushed = Some(revision);
         }
@@ -662,7 +726,9 @@ impl App {
             request: LaunchRequest::default(),
             explicit: true,
             is_replay: false,
-            write_scene: true,
+            // Only the scene's own text is its file's: a panic's `silence`
+            // or a block someone played is not.
+            write_scene: arrived,
             source_kind: FROM_THE_ROOM,
         };
         if let PrebakePreparation::Ready(update) = self.prepare_prebakes_for_score(update) {
@@ -682,14 +748,9 @@ impl App {
     }
 }
 
-/// `#30bced` as a colour.
+/// A person's colour as the room gives it, such as `#30bced`.
 fn hex_colour(text: &str) -> Option<Color> {
-    let hex = text.strip_prefix('#')?;
-    if hex.len() < 6 {
-        return None;
-    }
-    let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
-    Some(Color::Rgb(channel(0)?, channel(2)?, channel(4)?))
+    crate::theme::parse_color(text)
 }
 
 #[cfg(test)]
@@ -781,6 +842,9 @@ mod tests {
         }
         fn link(&self) -> &str {
             "https://flok.cc/s/jam"
+        }
+        fn text(&self) -> &str {
+            ""
         }
         fn details(&self) -> Vec<(&'static str, String)> {
             vec![("pane", "1".into())]

@@ -357,6 +357,9 @@ pub struct Editor {
     shared_steps: Option<Vec<SharedStep>>,
 }
 
+/// The most undos or redos one Vim count asks of a shared text.
+pub(crate) const MAX_SHARED_STEPS: usize = 100;
+
 /// An undo or redo of a text other people edit too. Only the person's own
 /// edits undo, so the shared document, not this editor, owns the history.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -397,8 +400,12 @@ impl Editor {
     }
 
     /// Hand undo and redo to the shared text's owner, or take them back.
+    /// The history starts over either way: steps made in a room are not
+    /// this editor's to undo alone, and the room's are not the steps from
+    /// before it.
     pub fn share_history(&mut self, shared: bool) {
         self.shared_steps = shared.then(Vec::new);
+        self.history = History::new(self.config.history);
     }
 
     pub fn history_is_shared(&self) -> bool {
@@ -550,12 +557,14 @@ impl Editor {
         }
     }
 
+    /// In a shared text the room keeps the history, so undo is always
+    /// worth asking for there.
     pub fn can_undo(&self) -> bool {
-        self.history.can_undo()
+        self.shared_steps.is_some() || self.history.can_undo()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.history.can_redo()
+        self.shared_steps.is_some() || self.history.can_redo()
     }
 
     pub fn undo_depth(&self) -> usize {
