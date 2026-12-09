@@ -1,8 +1,9 @@
-//! Flok (`flok.cc`) rooms in Studio, and Web-Strudel compatibility mode.
+//! Shared sessions in Studio (Flok today), and Web-Strudel compatibility.
 //!
-//! A scene in a room edits one shared Strudel pane. Its text, its caret and
-//! its evaluations go to the room; other people's come back. The scene's
-//! undo is the room's, so it undoes only this person's edits.
+//! A scene in a session edits the session's shared text. Its text, its
+//! caret and its evaluations go to the others, and theirs come back. The
+//! scene's undo is the session's, so it undoes only this person's edits.
+//! Closing the scene's tab leaves the session.
 
 use std::time::Duration;
 
@@ -10,35 +11,101 @@ use ratatui::style::Color;
 use rustel_transpiler::Language;
 
 use super::*;
-use crate::collab::{
-    ByteEdit, CollabEvent, CollabSession, CollabStatus, EvalMessage, parse_flok_target,
-};
+use crate::collab::{ByteEdit, CollabEvent, CollabStatus, Platform, Session};
 use crate::editor::{ByteOffset, Edit, EditOrigin, Revision, SharedStep, Transaction};
 use crate::view::{CollabChip, PeerMark};
 
 /// Why an evaluation is being installed: one someone else sent.
-pub(super) const FROM_THE_ROOM: &str = "flok";
+pub(super) const FROM_THE_ROOM: &str = "session";
 
-/// How long an evaluation from the room waits for its text to arrive. The
-/// text and the evaluation travel on two sockets, so the evaluation can
+/// How long an evaluation from the session waits for its text to arrive.
+/// The text and the evaluation can travel apart, so the evaluation can
 /// come first.
 const TEXT_WAIT: Duration = Duration::from_secs(1);
 
-/// The longest name the room shows on a caret.
+/// The longest name the others see on a caret.
 const MAX_NAME_CHARS: usize = 32;
 
-/// A scene joined to a Flok pane.
-pub(super) struct FlokScene {
-    session: CollabSession,
-    /// The editor revision the room has, so only new text is sent.
+/// A scene in a shared session.
+pub(super) struct SharedScene {
+    pub(super) session: Box<dyn Session>,
+    /// The editor revision the session has, so only new text is sent.
     pushed: Option<Revision>,
-    /// An evaluation from the room, waiting for its text.
-    heard: Option<(EvalMessage, Instant)>,
-    /// The caret the room was last told, in editor bytes.
+    /// An evaluation from the session, waiting for its text: who, what, when.
+    heard: Option<(String, String, Instant)>,
+    /// The caret the session was last told, in editor bytes.
     caret: Option<(usize, usize)>,
 }
 
+/// What the name prompt joins once a name is confirmed.
+#[derive(Clone, Debug)]
+pub(super) enum PendingSession {
+    /// A room name or link someone gave.
+    Join(String),
+    /// A new room this Studio starts.
+    New(String),
+}
+
 impl App {
+    /// The platform new sessions use, from the settings.
+    pub(super) fn collab_platform(&self) -> &'static dyn Platform {
+        crate::collab::platform(self.prefs.collab_platform.as_deref().unwrap_or_default())
+    }
+
+    /// The server new sessions use: the one in the settings, else the
+    /// platform's own.
+    pub(super) fn collab_server(&self) -> String {
+        self.prefs
+            .collab_server
+            .clone()
+            .filter(|server| !server.trim().is_empty())
+            .unwrap_or_else(|| self.collab_platform().default_server().to_owned())
+    }
+
+    /// The settings' room server: an address of a server of the platform's
+    /// kind, such as one you run yourself, or empty for the platform's own.
+    pub(super) fn choose_room_server(&mut self, text: &str) {
+        let text = text.trim().trim_end_matches('/');
+        if !text.is_empty() && !text.starts_with("https://") && !text.starts_with("http://") {
+            if let Some((_, picker)) = self.set_prompt.as_mut() {
+                picker.error = Some("a server address starts with https:// or http://".into());
+            }
+            return;
+        }
+        let platform = self.collab_platform();
+        self.prefs.collab_server =
+            (!text.is_empty() && text != platform.default_server()).then(|| text.to_owned());
+        self.save_prefs_soon();
+        self.close_set_prompt();
+        self.status = format!("new rooms are made on {}", self.collab_server());
+        self.dirty_frame = true;
+    }
+
+    /// Step the settings' room platform to the next one this build has. A
+    /// new platform starts on its own public server.
+    pub(super) fn next_room_platform(&mut self) {
+        let platforms = crate::collab::PLATFORMS;
+        if platforms.len() < 2 {
+            self.status = format!(
+                "{} is the one room platform in this build",
+                self.collab_platform().name()
+            );
+            self.dirty_frame = true;
+            return;
+        }
+        let current = self.collab_platform().id();
+        let at = platforms
+            .iter()
+            .position(|platform| platform.id() == current)
+            .unwrap_or(0);
+        let next = platforms[(at + 1) % platforms.len()];
+        self.prefs.collab_platform = Some(next.id().to_owned());
+        self.prefs.collab_server = None;
+        self.save_prefs_soon();
+        self.status = format!("new rooms use {}", next.name());
+        self.dirty_frame = true;
+    }
+
     /// Whether the active scene is enforcing Web-Strudel / Flok compatibility.
     pub(super) fn is_current_web_strudel_compat(&self) -> bool {
         let scene = self.scenes.current();
@@ -50,7 +117,7 @@ impl App {
         scene.web_strudel_compat || self.collab_sessions.contains_key(&scene.id)
     }
 
-    /// Whether the active scene is attached to a live Flok collab session.
+    /// Whether the active scene is in a shared session.
     pub(super) fn is_current_flok_collab(&self) -> bool {
         self.collab_sessions.contains_key(&self.scenes.current().id)
     }
@@ -77,41 +144,39 @@ impl App {
         rustel
     }
 
-    /// Build the scene-strip badge for a Flok collab tab, if attached.
+    /// The scene strip's badge for a scene in a session.
     pub(super) fn collab_chip_for(&self, id: SceneId) -> Option<CollabChip> {
-        let flok = self.collab_sessions.get(&id)?;
+        let shared = self.collab_sessions.get(&id)?;
         Some(CollabChip {
-            room: flok.session.target.room.clone(),
-            peers: flok.session.peers().len(),
-            connected: flok.session.status == CollabStatus::Connected,
+            room: shared.session.room().to_owned(),
+            peers: shared.session.peers().len(),
+            connected: *shared.session.status() == CollabStatus::Connected,
         })
     }
 
-    /// Compact header badge for the active scene's Flok session.
+    /// The header's short tag for the active scene's session. Who is in it
+    /// is the session panel's to list.
     pub(super) fn current_collab_header_label(&self) -> Option<String> {
-        let flok = self.collab_sessions.get(&self.scenes.current().id)?;
-        let room = &flok.session.target.room;
-        Some(match &flok.session.status {
-            CollabStatus::Connecting => format!("flok:{room} · connecting…"),
+        let shared = self.collab_sessions.get(&self.scenes.current().id)?;
+        let platform = shared.session.platform().name();
+        Some(match shared.session.status() {
+            CollabStatus::Connecting => format!("{platform} · connecting…"),
             CollabStatus::Connected => {
-                let peers = flok.session.peers();
-                match peers.len() {
-                    0 => format!("flok:{room} · alone"),
-                    1 => format!("flok:{room} · with {}", peers[0].name),
-                    count => format!("flok:{room} · with {count} people"),
-                }
+                let count = shared.session.peers().len() + 1;
+                let noun = if count == 1 { "person" } else { "people" };
+                format!("{platform} · {count} {noun}")
             }
-            CollabStatus::Reconnecting(_) => format!("flok:{room} · reconnecting…"),
+            CollabStatus::Reconnecting(_) => format!("{platform} · reconnecting…"),
         })
     }
 
-    /// The carets in a scene's room for the editor: the others', and this
-    /// person's own name under their caret, as Flok shows it.
+    /// The carets in a scene's session for the editor: the others', and
+    /// this person's own name under their caret, as Flok shows it.
     pub(super) fn peer_marks_for(&self, scene: SceneId) -> Vec<PeerMark> {
-        let Some(flok) = self.collab_sessions.get(&scene) else {
+        let Some(shared) = self.collab_sessions.get(&scene) else {
             return Vec::new();
         };
-        let mut marks = flok
+        let mut marks = shared
             .session
             .peers()
             .iter()
@@ -126,20 +191,57 @@ impl App {
                 })
             })
             .collect::<Vec<_>>();
-        if flok.session.is_joined()
+        if shared.session.is_joined()
             && let Some(own) = self.scenes.get(scene)
         {
-            let room = flok.session.room();
+            let (name, colour) = shared.session.me();
             let selection = own.editor.primary_selection();
             marks.push(PeerMark {
-                name: room.name().to_owned(),
-                colour: hex_colour(room.colour()).unwrap_or(Color::Cyan),
+                name: name.to_owned(),
+                colour: hex_colour(colour).unwrap_or(Color::Cyan),
                 anchor: selection.anchor.0,
                 head: selection.head.0,
                 own: true,
             });
         }
         marks
+    }
+
+    /// The room of the score selected in the set panel, for its details.
+    pub(super) fn set_panel_room(&self) -> Option<crate::set_panel::RoomDetails> {
+        let id = self.set_panel.as_ref()?.selected_file()?.open?;
+        let shared = self.collab_sessions.get(&id)?;
+        let session = &shared.session;
+        let mut summary = vec![session.platform().name().to_owned()];
+        summary.push(match session.status() {
+            CollabStatus::Connecting => "connecting…".to_owned(),
+            CollabStatus::Connected => "connected".to_owned(),
+            CollabStatus::Reconnecting(_) => "reconnecting…".to_owned(),
+        });
+        summary.extend(
+            session
+                .details()
+                .into_iter()
+                .map(|(label, value)| format!("{label} {value}")),
+        );
+        let person = |name: &str, colour: &str, you: bool| crate::set_panel::RoomPerson {
+            name: name.to_owned(),
+            colour: hex_colour(colour).unwrap_or(Color::Cyan),
+            you,
+        };
+        let (name, colour) = session.me();
+        let mut people = vec![person(name, colour, true)];
+        people.extend(
+            session
+                .peers()
+                .iter()
+                .map(|peer| person(&peer.name, &peer.colour, false)),
+        );
+        Some(crate::set_panel::RoomDetails {
+            summary: summary.join(" · "),
+            link: session.link().to_owned(),
+            people,
+        })
     }
 
     /// Synchronize the open Reference / Autocomplete panel with the active
@@ -154,11 +256,22 @@ impl App {
         }
     }
 
+    /// Start a session of one's own: a new room on the configured server,
+    /// whose link the others need. No browser has to open it.
+    pub(super) fn new_collab_session(&mut self) {
+        let room = self.collab_platform().new_room();
+        self.pending_session = Some(PendingSession::New(room));
+        self.open_set_prompt(SetPrompt::FlokName);
+    }
+
     /// The room is named: ask who is joining. The name asked last time is
     /// offered, and Enter takes it.
     pub(super) fn ask_flok_name(&mut self, raw: &str) -> Result<(), String> {
-        parse_flok_target(raw).map_err(|error| error.to_string())?;
-        self.pending_flok = Some(raw.trim().to_owned());
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err("type a room name or link".into());
+        }
+        self.pending_session = Some(PendingSession::Join(raw.to_owned()));
         self.open_set_prompt(SetPrompt::FlokName);
         Ok(())
     }
@@ -167,31 +280,38 @@ impl App {
     pub(super) fn join_flok_as(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("type the name the room shows on your caret".into());
+            return Err("type the name the others see on your caret".into());
         }
         if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
             return Err(format!(
                 "a name is at most {MAX_NAME_CHARS} characters, on one line"
             ));
         }
-        let raw = self
-            .pending_flok
+        let pending = self
+            .pending_session
             .clone()
-            .ok_or_else(|| "no room to join - pick Join Flok room again".to_owned())?;
-        self.join_flok_collab(&raw, name.to_owned())?;
-        self.pending_flok = None;
+            .ok_or_else(|| "no session to join - pick Join session again".to_owned())?;
+        let (room, new) = match pending {
+            PendingSession::Join(room) => (room, false),
+            PendingSession::New(room) => (room, true),
+        };
+        self.join_collab(&room, name.to_owned())?;
+        self.pending_session = None;
         if self.prefs.flok_name.as_deref() != Some(name) {
             self.prefs.flok_name = Some(name.to_owned());
             self.save_prefs_soon();
         }
+        if new {
+            self.copy_flok_link();
+        }
         Ok(())
     }
 
-    /// Join a Flok room from a room name or URL, as `name`.
-    fn join_flok_collab(&mut self, raw: &str, name: String) -> Result<(), String> {
-        let target = parse_flok_target(raw).map_err(|err| err.to_string())?;
-
-        // The room's text replaces the scene's, so only a clean, empty
+    /// Join a room, by name or link, as `name`.
+    fn join_collab(&mut self, room: &str, name: String) -> Result<(), String> {
+        let platform = self.collab_platform();
+        let server = self.collab_server();
+        // The session's text replaces the scene's, so only a clean, empty
         // Strudel scene is reused. Anything else gets a new scene.
         let reuse_current = {
             let current = self.scenes.current();
@@ -201,31 +321,28 @@ impl App {
                 && current.editor.source().trim().is_empty()
                 && !self.collab_sessions.contains_key(&current.id)
         };
+        if !reuse_current && self.scenes.score_count() >= super::super::scenes::MAX_SCENES {
+            return Err(format!(
+                "the set already has {} scenes - close one to join a session",
+                super::super::scenes::MAX_SCENES
+            ));
+        }
+        let session = platform.join(&server, room, name)?;
         if !reuse_current {
-            if self.scenes.score_count() >= super::super::scenes::MAX_SCENES {
-                return Err(format!(
-                    "the set already has {} scenes - close one to join a Flok room",
-                    super::super::scenes::MAX_SCENES
-                ));
-            }
             self.new_scene(false);
             if self.scenes.current().language() != Language::Strudel {
                 self.set_scene_language(Language::Strudel);
             }
         }
-
         let scene_id = self.scenes.current().id;
-        let display = target.display.clone();
-        let session = CollabSession::connect(target, name)
-            .map_err(|err| format!("could not start the Flok connection: {err}"))?;
-
+        let link = session.link().to_owned();
         if let Some(scene) = self.scenes.get_mut(scene_id) {
             scene.web_strudel_compat = true;
             scene.editor.share_history(true);
         }
         self.collab_sessions.insert(
             scene_id,
-            FlokScene {
+            SharedScene {
                 session,
                 pushed: None,
                 heard: None,
@@ -235,32 +352,93 @@ impl App {
         self.sync_reference_compat();
         self.lint_pending = true;
         self.last_edit_at = Instant::now();
-        self.log
-            .push(LogLevel::Info, "flok", format!("joining {display}"));
-        self.status = format!("joining Flok {display}");
+        self.log.push(
+            LogLevel::Info,
+            "session",
+            format!("joining {} {link}", platform.name()),
+        );
+        self.status = format!("joining {link}");
         self.dirty_frame = true;
         Ok(())
     }
 
-    /// Leave the active scene's Flok room. The scene keeps its text.
-    pub(super) fn leave_flok_collab(&mut self) {
-        let scene_id = self.scenes.current().id;
-        let Some(flok) = self.collab_sessions.remove(&scene_id) else {
-            self.status = "this scene is not in a Flok room".into();
-            self.dirty_frame = true;
+    /// Leave the session of the scene `id`. The scene keeps its text.
+    fn leave_collab(&mut self, id: SceneId) {
+        let Some(shared) = self.collab_sessions.remove(&id) else {
             return;
         };
-        let display = flok.session.target.display.clone();
-        flok.session.disconnect();
-        if let Some(scene) = self.scenes.get_mut(scene_id) {
+        let link = shared.session.link().to_owned();
+        shared.session.leave();
+        if let Some(scene) = self.scenes.get_mut(id) {
             scene.web_strudel_compat = false;
             scene.editor.share_history(false);
         }
         self.sync_reference_compat();
         self.lint_pending = true;
         self.log
-            .push(LogLevel::Info, "flok", format!("left {display}"));
-        self.status = format!("left Flok {display}");
+            .push(LogLevel::Info, "session", format!("left {link}"));
+        self.dirty_frame = true;
+    }
+
+    /// Whether closing the scene `id` must ask first: it leaves a session,
+    /// which the others notice. The second close in a row confirms.
+    pub(super) fn closing_leaves_session(&mut self, id: SceneId) -> bool {
+        if !self.collab_sessions.contains_key(&id) {
+            return false;
+        }
+        if self.leave_answer == Some(id) {
+            self.leave_collab(id);
+            return false;
+        }
+        self.leave_armed = Some(id);
+        let platform = self
+            .collab_sessions
+            .get(&id)
+            .map_or("the", |shared| shared.session.platform().name());
+        self.status = format!(
+            "{} again closes this tab and leaves the {platform} room · the others keep playing",
+            self.keybinds.hint(BindAction::CloseScene)
+        );
+        self.dirty_frame = true;
+        true
+    }
+
+    /// Open the active scene's session on the web, to watch it or share it.
+    /// Without a desktop the link goes to the clipboard.
+    pub(super) fn open_flok_room(&mut self) {
+        match self.current_session_link() {
+            Some(link) if link.starts_with("http") => {
+                self.reveal_target(RevealTarget::Url(link));
+            }
+            Some(_) => {
+                self.status = "this session's server has no web page".into();
+                self.dirty_frame = true;
+            }
+            None => self.say_not_in_session(),
+        }
+    }
+
+    /// Put the active scene's session link on the clipboard, to send it.
+    pub(super) fn copy_flok_link(&mut self) {
+        let Some(link) = self.current_session_link() else {
+            self.say_not_in_session();
+            return;
+        };
+        self.status = match self.clipboard.set_text(link.clone()) {
+            Ok(()) => format!("copied {link} - send it to the others"),
+            Err(error) => format!("could not copy the link ({error}): {link}"),
+        };
+        self.dirty_frame = true;
+    }
+
+    fn current_session_link(&self) -> Option<String> {
+        self.collab_sessions
+            .get(&self.scenes.current().id)
+            .map(|shared| shared.session.link().to_owned())
+    }
+
+    fn say_not_in_session(&mut self) {
+        self.status = "this scene is not in a session".into();
         self.dirty_frame = true;
     }
 
@@ -268,7 +446,7 @@ impl App {
     pub(super) fn toggle_web_strudel_compat(&mut self) {
         let scene_id = self.scenes.current().id;
         if self.collab_sessions.contains_key(&scene_id) {
-            self.status = "Web-Strudel compat stays on in a Flok room".into();
+            self.status = "Web-Strudel compat stays on in a session".into();
             self.dirty_frame = true;
             return;
         }
@@ -292,55 +470,15 @@ impl App {
         self.dirty_frame = true;
     }
 
-    /// Open the active scene's room on the web, to watch it or share it.
-    /// Without a desktop the link goes to the clipboard.
-    pub(super) fn open_flok_room(&mut self) {
-        match self.current_flok_link() {
-            Some(link) => self.reveal_target(RevealTarget::Url(link)),
-            None => self.say_no_flok_link(),
-        }
-    }
-
-    /// Put the active scene's room link on the clipboard, to send it.
-    pub(super) fn copy_flok_link(&mut self) {
-        let Some(link) = self.current_flok_link() else {
-            self.say_no_flok_link();
-            return;
-        };
-        self.status = match self.clipboard.set_text(link.clone()) {
-            Ok(()) => format!("copied {link}"),
-            Err(error) => format!("could not copy the link ({error}): {link}"),
-        };
-        self.dirty_frame = true;
-    }
-
-    fn current_flok_link(&self) -> Option<String> {
-        self.collab_sessions
-            .get(&self.scenes.current().id)?
-            .session
-            .target
-            .web_url
-            .clone()
-    }
-
-    fn say_no_flok_link(&mut self) {
-        self.status = if self.is_current_flok_collab() {
-            "this room is on a server with no web page".into()
-        } else {
-            "this scene is not in a Flok room".into()
-        };
-        self.dirty_frame = true;
-    }
-
-    /// Leave the room of a scene that is closing.
+    /// Leave the session of a scene that is gone.
     pub(super) fn detach_collab_scene(&mut self, id: SceneId) {
-        if let Some(flok) = self.collab_sessions.remove(&id) {
-            flok.session.disconnect();
+        if let Some(shared) = self.collab_sessions.remove(&id) {
+            shared.session.leave();
         }
     }
 
-    /// Send what this person did to the rooms, and apply what others did.
-    /// Called every frame. It never waits on the network.
+    /// Send what this person did to the sessions, and apply what the others
+    /// did. Called every frame. It never waits on the network.
     pub(super) fn pump_collab(&mut self) {
         if self.collab_sessions.is_empty() {
             return;
@@ -354,7 +492,7 @@ impl App {
             }
             self.send_local(id);
             let events = match self.collab_sessions.get_mut(&id) {
-                Some(flok) => flok.session.poll(),
+                Some(shared) => shared.session.poll(),
                 None => continue,
             };
             for event in events {
@@ -369,33 +507,33 @@ impl App {
     }
 
     /// This person's text, caret and undos, before anything remote lands:
-    /// remote edits are placed in the text the room already has.
+    /// remote edits are placed in the text the session already has.
     fn send_local(&mut self, id: SceneId) {
-        let (Some(scene), Some(flok)) =
+        let (Some(scene), Some(shared)) =
             (self.scenes.get_mut(id), self.collab_sessions.get_mut(&id))
         else {
             return;
         };
         let steps = scene.editor.take_shared_steps();
-        if !flok.session.is_joined() {
+        if !shared.session.is_joined() {
             return;
         }
         let revision = scene.editor.revision();
-        if flok.pushed != Some(revision) {
-            flok.session.push_text(&scene.editor.source());
-            flok.pushed = Some(revision);
+        if shared.pushed != Some(revision) {
+            shared.session.push_text(&scene.editor.source());
+            shared.pushed = Some(revision);
         }
         let selection = scene.editor.primary_selection();
         let caret = (selection.anchor.0, selection.head.0);
-        if flok.caret != Some(caret) {
-            flok.caret = Some(caret);
-            flok.session.push_caret(caret.0, caret.1);
+        if shared.caret != Some(caret) {
+            shared.caret = Some(caret);
+            shared.session.push_caret(caret.0, caret.1);
         }
         let mut edits = Vec::new();
         for step in steps {
             let undone = match step {
-                SharedStep::Undo => flok.session.undo(),
-                SharedStep::Redo => flok.session.redo(),
+                SharedStep::Undo => shared.session.undo(),
+                SharedStep::Redo => shared.session.redo(),
             };
             edits.extend(undone.unwrap_or_default());
         }
@@ -403,55 +541,49 @@ impl App {
     }
 
     fn take_collab_event(&mut self, id: SceneId, event: CollabEvent) {
-        let display = match self.collab_sessions.get(&id) {
-            Some(flok) => flok.session.target.display.clone(),
+        let link = match self.collab_sessions.get(&id) {
+            Some(shared) => shared.session.link().to_owned(),
             None => return,
         };
         match event {
             CollabEvent::Status(CollabStatus::Connected) => {
                 self.log
-                    .push(LogLevel::Info, "flok", format!("connected to {display}"));
+                    .push(LogLevel::Info, "session", format!("connected to {link}"));
             }
             CollabEvent::Status(CollabStatus::Reconnecting(reason)) => {
                 self.log.push(
                     LogLevel::Warn,
-                    "flok",
-                    format!("lost {display}: {reason} - reconnecting"),
+                    "session",
+                    format!("lost {link}: {reason} - reconnecting"),
                 );
             }
             CollabEvent::Status(CollabStatus::Connecting) | CollabEvent::Peers => {}
             CollabEvent::Joined(edits) => {
                 self.apply_room_edits(id, edits);
-                let (pane, name) = self
+                let name = self
                     .collab_sessions
                     .get(&id)
-                    .map(|flok| {
-                        let room = flok.session.room();
-                        (
-                            room.pane_id().unwrap_or("?").to_owned(),
-                            room.name().to_owned(),
-                        )
-                    })
+                    .map(|shared| shared.session.me().0.to_owned())
                     .unwrap_or_default();
                 self.log.push(
                     LogLevel::Info,
-                    "flok",
-                    format!("joined {display} pane {pane} as {name}"),
+                    "session",
+                    format!("joined {link} as {name}"),
                 );
-                if self.scenes.current().id == id {
-                    self.status = format!("in Flok {display} as {name}");
+                if self.scenes.current().id == id && !self.status.starts_with("copied ") {
+                    self.status = format!("in {link} as {name}");
                 }
             }
             CollabEvent::Edits(edits) => self.apply_room_edits(id, edits),
-            CollabEvent::Evaluated(message) => {
-                if let Some(flok) = self.collab_sessions.get_mut(&id) {
-                    flok.heard = Some((message, Instant::now()));
+            CollabEvent::Evaluated { user, body } => {
+                if let Some(shared) = self.collab_sessions.get_mut(&id) {
+                    shared.heard = Some((user, body, Instant::now()));
                 }
             }
         }
     }
 
-    /// Put text from the room into the scene, each edit where the room says.
+    /// Put text from the session into the scene, each edit where it was made.
     fn apply_room_edits(&mut self, id: SceneId, edits: Vec<ByteEdit>) {
         if edits.is_empty() {
             return;
@@ -472,17 +604,17 @@ impl App {
             if let Err(error) = scene.editor.apply_transaction(transaction, moment) {
                 self.log.push(
                     LogLevel::Warn,
-                    "flok",
-                    format!("an edit from the room did not apply: {error}"),
+                    "session",
+                    format!("an edit from the session did not apply: {error}"),
                 );
                 break;
             }
         }
         scene.dirty = true;
         let revision = scene.editor.revision();
-        // The room has this text: it came from there.
-        if let Some(flok) = self.collab_sessions.get_mut(&id) {
-            flok.pushed = Some(revision);
+        // The session has this text: it came from there.
+        if let Some(shared) = self.collab_sessions.get_mut(&id) {
+            shared.pushed = Some(revision);
         }
         self.invalidate_maps();
         self.rebuild_slider_spans();
@@ -491,41 +623,38 @@ impl App {
     }
 
     /// Play what someone evaluated, once their text has arrived. A body that
-    /// is not the pane's text, such as a panic's `silence`, plays as sent
+    /// is not the scene's text, such as a panic's `silence`, plays as sent
     /// once the wait is over.
     fn play_heard_evaluation(&mut self, id: SceneId) {
         let Some(scene) = self.scenes.get(id) else {
             return;
         };
-        let Some(flok) = self.collab_sessions.get_mut(&id) else {
+        let Some(shared) = self.collab_sessions.get_mut(&id) else {
             return;
         };
-        let Some((message, heard_at)) = flok.heard.as_ref() else {
+        let Some((_, body, heard_at)) = shared.heard.as_ref() else {
             return;
         };
         let text = scene.editor.source();
-        let arrived = text.trim_end() == message.body.trim_end();
+        let arrived = text.trim_end() == body.trim_end();
         if !arrived && heard_at.elapsed() < TEXT_WAIT {
             return;
         }
-        let Some((message, _)) = flok.heard.take() else {
+        let Some((user, body, _)) = shared.heard.take() else {
             return;
         };
         let revision = scene.editor.revision();
         let source: Arc<str> = if arrived {
             Arc::from(text)
         } else {
-            Arc::from(message.body)
+            Arc::from(body)
         };
         if self.scenes.current().id == id {
             self.begin_evaluation_feedback();
-            self.status = format!("{} evaluated", message.user);
+            self.status = format!("{user} evaluated");
         }
-        self.log.push(
-            LogLevel::Info,
-            "flok",
-            format!("{} evaluated the pane", message.user),
-        );
+        self.log
+            .push(LogLevel::Info, "session", format!("{user} evaluated"));
         let update = DeferredScoreUpdate {
             scene: id,
             revision,
@@ -541,14 +670,14 @@ impl App {
         }
     }
 
-    /// An evaluation this person made in a room's scene plays for the whole
-    /// room, as Flok's own Ctrl+Enter does.
+    /// An evaluation this person made in a session's scene plays for
+    /// everyone in it, as Flok's own Ctrl+Enter does.
     pub(super) fn share_evaluation(&mut self, scene: SceneId, source: &str, kind: &str) {
         if kind == FROM_THE_ROOM {
             return;
         }
-        if let Some(flok) = self.collab_sessions.get_mut(&scene) {
-            flok.session.publish_evaluation(source);
+        if let Some(shared) = self.collab_sessions.get_mut(&scene) {
+            shared.session.publish_evaluation(source);
         }
     }
 }
@@ -574,6 +703,7 @@ mod tests {
     use ratatui::style::Modifier;
     use ratatui::widgets::Widget;
 
+    use crate::app::SetPrompt;
     use crate::app::tests::support::app_over;
     use crate::editor::{ByteOffset, Edit, EditOrigin, HistoryMoment, Transaction};
     use crate::reference::{Reference, ReferencePanel, ReferenceView};
@@ -605,6 +735,152 @@ mod tests {
             out.push('\n');
         }
         out
+    }
+
+    /// A room with no network: what Studio sends is dropped, and leaving is
+    /// recorded so a test can see it.
+    struct QuietRoom {
+        left: std::rc::Rc<std::cell::Cell<bool>>,
+        status: crate::collab::CollabStatus,
+        peers: Vec<crate::collab::Peer>,
+    }
+
+    impl crate::collab::Session for QuietRoom {
+        fn poll(&mut self) -> Vec<crate::collab::CollabEvent> {
+            Vec::new()
+        }
+        fn push_text(&mut self, _: &str) {}
+        fn push_caret(&mut self, _: usize, _: usize) {}
+        fn undo(&mut self) -> Option<Vec<crate::collab::ByteEdit>> {
+            None
+        }
+        fn redo(&mut self) -> Option<Vec<crate::collab::ByteEdit>> {
+            None
+        }
+        fn publish_evaluation(&mut self, _: &str) {}
+        fn leave(self: Box<Self>) {
+            self.left.set(true);
+        }
+        fn status(&self) -> &crate::collab::CollabStatus {
+            &self.status
+        }
+        fn is_joined(&self) -> bool {
+            true
+        }
+        fn peers(&self) -> &[crate::collab::Peer] {
+            &self.peers
+        }
+        fn me(&self) -> (&str, &str) {
+            ("sam", "#30bced")
+        }
+        fn platform(&self) -> &'static dyn crate::collab::Platform {
+            crate::collab::platform("flok")
+        }
+        fn room(&self) -> &str {
+            "jam"
+        }
+        fn link(&self) -> &str {
+            "https://flok.cc/s/jam"
+        }
+        fn details(&self) -> Vec<(&'static str, String)> {
+            vec![("pane", "1".into())]
+        }
+    }
+
+    fn in_a_room(app: &mut crate::app::App) -> std::rc::Rc<std::cell::Cell<bool>> {
+        let left = std::rc::Rc::new(std::cell::Cell::new(false));
+        let id = app.scenes.current().id;
+        app.collab_sessions.insert(
+            id,
+            super::SharedScene {
+                session: Box::new(QuietRoom {
+                    left: left.clone(),
+                    status: crate::collab::CollabStatus::Connected,
+                    peers: vec![crate::collab::Peer {
+                        client: 7,
+                        name: "ana".into(),
+                        colour: "#ee6352".into(),
+                        caret: None,
+                    }],
+                }),
+                pushed: None,
+                heard: None,
+                caret: None,
+            },
+        );
+        left
+    }
+
+    fn press(app: &mut crate::app::App, code: crossterm::event::KeyCode, ctrl: bool) {
+        use crossterm::event::{Event, KeyEvent, KeyModifiers};
+        let modifiers = if ctrl {
+            KeyModifiers::CONTROL
+        } else {
+            KeyModifiers::NONE
+        };
+        app.handle_terminal_event(Event::Key(KeyEvent::new(code, modifiers)))
+            .expect("key");
+    }
+
+    #[test]
+    fn closing_a_scene_in_a_room_asks_once_then_leaves() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        app.new_scene(false);
+        let id = app.scenes.current().id;
+        let left = in_a_room(&mut app);
+
+        press(&mut app, KeyCode::Char('w'), true);
+        assert!(app.scenes.get(id).is_some(), "the first close only asks");
+        assert!(
+            app.status.contains("leaves the Flok room"),
+            "{}",
+            app.status
+        );
+
+        // Anything else calls it off.
+        press(&mut app, KeyCode::Right, false);
+        press(&mut app, KeyCode::Char('w'), true);
+        assert!(
+            app.scenes.get(id).is_some(),
+            "an answer in between calls it off"
+        );
+
+        press(&mut app, KeyCode::Char('w'), true);
+        assert!(left.get(), "the second close in a row leaves the room");
+        assert!(!app.collab_sessions.contains_key(&id));
+    }
+
+    #[test]
+    fn hosting_a_room_names_a_new_one_and_asks_who_joins() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        app.new_collab_session();
+        assert!(matches!(
+            &app.pending_session,
+            Some(super::PendingSession::New(room)) if room.starts_with("rustel-")
+        ));
+        assert!(matches!(app.set_prompt, Some((SetPrompt::FlokName, _))));
+    }
+
+    #[test]
+    fn the_set_panel_lists_everyone_in_the_selected_scores_room() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut app = app_over(dir.path());
+        let _left = in_a_room(&mut app);
+        app.toggle_set_panel();
+        let room = app
+            .set_panel_room()
+            .expect("the selected score is in a room");
+        assert_eq!(room.summary, "Flok · connected · pane 1");
+        assert_eq!(room.link, "https://flok.cc/s/jam");
+        let names: Vec<_> = room
+            .people
+            .iter()
+            .map(|person| (person.name.as_str(), person.you))
+            .collect();
+        assert_eq!(names, [("sam", true), ("ana", false)]);
     }
 
     #[test]

@@ -474,7 +474,13 @@ impl App {
         // first cannot skip the answer.
         let quit_status =
             (self.quit_armed && answers_armed_quit(&terminal_event)).then(|| self.status.clone());
+        // An armed leave is answered by this press too: a second close
+        // confirms it, and anything else calls it off.
+        if answers_armed_quit(&terminal_event) {
+            self.leave_answer = self.leave_armed.take();
+        }
         let result = self.route_terminal_event(terminal_event, true);
+        self.leave_answer = None;
         if let Some(status) = quit_status {
             self.call_off_quit(&status);
         }

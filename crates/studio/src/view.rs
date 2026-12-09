@@ -404,6 +404,8 @@ pub struct StudioChrome<'a> {
     pub replay: bool,
     /// Compact Flok collab indicator for the active scene, if attached.
     pub collab_label: Option<String>,
+    /// The room the set panel's selected score is in.
+    pub set_room: Option<super::set_panel::RoomDetails>,
     /// Active `.strudel` scene uses Rustel-only extensions (`rustel` dialect pill).
     pub rustel_dialect: bool,
     /// Active scene has Web-Strudel compatibility mode enabled.
@@ -719,6 +721,8 @@ impl<'a> StudioView<'a> {
             prebake_rows: [PrebakeRow::default(); 2],
             sets_folder: String::new(),
             recordings_folder: String::new(),
+            room_platform: String::new(),
+            room_server: String::new(),
             set_limiter: None,
             sample_cache: String::new(),
             precache: None,
@@ -843,6 +847,9 @@ pub struct StudioView<'a> {
     pub sets_folder: String,
     /// Where finished audio takes are written, for the settings sheet's row.
     pub recordings_folder: String,
+    /// The platform and server of shared rooms, for the settings sheet.
+    pub room_platform: String,
+    pub room_server: String,
     /// What the open set says about the limiter, when it says anything -
     /// the sheet's two limiter rows are the studio's default, and a set
     /// with its own is not using them.
@@ -1439,6 +1446,7 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
                 focused: view.focused_panel == Some(PanelKind::Set),
                 keybinds: chrome.keybinds,
                 caret_lit: chrome.caret_visible,
+                room: chrome.set_room.as_ref(),
             },
             area,
         );
@@ -1584,6 +1592,8 @@ pub fn render(frame: &mut Frame<'_>, view: StudioView<'_>, chrome: StudioChrome<
                 prebakes: view.prebake_rows,
                 sets_folder: view.sets_folder.clone(),
                 recordings_folder: view.recordings_folder.clone(),
+                room_platform: view.room_platform.clone(),
+                room_server: view.room_server.clone(),
                 set_limiter: view.set_limiter.clone(),
                 sample_cache: view.sample_cache.clone(),
                 precache: view.precache.clone(),
@@ -1933,6 +1943,7 @@ mod tests {
             build_features: &[],
             replay: false,
             collab_label: None,
+            set_room: None,
             rustel_dialect: false,
             web_compat: false,
             menus: &[],

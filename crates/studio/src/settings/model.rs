@@ -93,6 +93,10 @@ pub struct SettingsSheetView<'a> {
     pub sets_folder: String,
     /// Where finished audio takes are written, as the row should read.
     pub recordings_folder: String,
+    /// The platform shared rooms use, as the row should read.
+    pub room_platform: String,
+    /// The server new rooms are on, as the row should read.
+    pub room_server: String,
     /// What the open set says about the limiter, when it says anything.
     ///
     /// The limiter rows are the studio's default. A set with a limiter of
@@ -147,6 +151,8 @@ impl<'a> SettingsSheetView<'a> {
             prebakes: [PrebakeRow::default(); 2],
             sets_folder: String::new(),
             recordings_folder: String::new(),
+            room_platform: String::new(),
+            room_server: String::new(),
             set_limiter: None,
             sample_cache: String::new(),
             precache: None,

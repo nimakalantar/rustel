@@ -1,0 +1,126 @@
+//! Shared editing sessions: a scene's text, the people in it, and the
+//! evaluations they send, over a collaboration platform.
+//!
+//! Studio talks to a [`Session`] and picks a [`Platform`] by the id the
+//! settings keep. Flok is the one platform today. Another is a new module
+//! with its own `Platform` and `Session`, added to [`PLATFORMS`], and
+//! nothing else in Studio changes.
+
+pub mod diff;
+mod flok;
+
+/// One replacement in editor bytes. Edits come in order: each one's offset
+/// is in the text left by the edit before it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ByteEdit {
+    pub at: usize,
+    pub delete: usize,
+    pub insert: String,
+}
+
+/// Someone else in the session, with their caret in editor bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peer {
+    pub client: u64,
+    pub name: String,
+    /// `#rrggbb`.
+    pub colour: String,
+    /// `anchor..head` in editor bytes; `None` while their caret is
+    /// elsewhere, or hidden.
+    pub caret: Option<(usize, usize)>,
+}
+
+/// Where the connection stands.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CollabStatus {
+    Connecting,
+    Connected,
+    Reconnecting(String),
+}
+
+/// What changed since the last poll.
+#[derive(Debug)]
+pub enum CollabEvent {
+    Status(CollabStatus),
+    /// The session's text arrived: these edits replace the scene's with it.
+    Joined(Vec<ByteEdit>),
+    /// Text other people typed.
+    Edits(Vec<ByteEdit>),
+    /// Someone came, left, or moved their caret.
+    Peers,
+    /// Someone evaluated the session's text.
+    Evaluated {
+        user: String,
+        body: String,
+    },
+}
+
+/// A collaboration service a scene can share its text through.
+pub trait Platform: Sync {
+    /// The settings' key for it.
+    fn id(&self) -> &'static str;
+    /// The name people know it by.
+    fn name(&self) -> &'static str;
+    /// The public server a fresh install uses.
+    fn default_server(&self) -> &'static str;
+    /// A room name nobody else is likely to have picked.
+    fn new_room(&self) -> String;
+    /// Join `room`, a name or a link to it, on `server` as `name`.
+    fn join(&self, server: &str, room: &str, name: String) -> Result<Box<dyn Session>, String>;
+}
+
+/// One scene's place in a session.
+pub trait Session {
+    /// Take what the network brought. Never waits.
+    fn poll(&mut self) -> Vec<CollabEvent>;
+    /// The scene's text, after this person changed it.
+    fn push_text(&mut self, text: &str);
+    /// This person's caret, in editor bytes.
+    fn push_caret(&mut self, anchor: usize, head: usize);
+    /// Undo this person's own last edit; `None` until the text has arrived.
+    fn undo(&mut self) -> Option<Vec<ByteEdit>>;
+    fn redo(&mut self) -> Option<Vec<ByteEdit>>;
+    /// Ask everyone in the session to play `body`.
+    fn publish_evaluation(&mut self, body: &str);
+    /// Say goodbye and close the connection.
+    fn leave(self: Box<Self>);
+    fn status(&self) -> &CollabStatus;
+    /// Whether the session's text has arrived.
+    fn is_joined(&self) -> bool;
+    fn peers(&self) -> &[Peer];
+    /// This person's name and `#rrggbb` colour as the others see them.
+    fn me(&self) -> (&str, &str);
+    fn platform(&self) -> &'static dyn Platform;
+    /// The room's name.
+    fn room(&self) -> &str;
+    /// Where others join: a page to open, else the address to type.
+    fn link(&self) -> &str;
+    /// Facts only this platform has, for the session panel.
+    fn details(&self) -> Vec<(&'static str, String)>;
+}
+
+/// Every platform Studio can join, the default first.
+pub const PLATFORMS: &[&dyn Platform] = &[&flok::Flok];
+
+/// The platform the settings name, or the default for a name no build has.
+pub fn platform(id: &str) -> &'static dyn Platform {
+    PLATFORMS
+        .iter()
+        .copied()
+        .find(|platform| platform.id() == id)
+        .unwrap_or(PLATFORMS[0])
+}
+
+/// Eight random hex digits: enough to keep two new rooms apart. A room
+/// name is not a secret, since anyone who has the link can join.
+pub(crate) fn room_suffix() -> String {
+    let mut bytes = [0u8; 4];
+    // Without the system's randomness the clock still tells rooms apart.
+    if getrandom::fill(&mut bytes).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.subsec_nanos());
+        bytes = nanos.to_le_bytes();
+    }
+    format!("{:08x}", u32::from_le_bytes(bytes))
+}

@@ -9,6 +9,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+
+use crate::collab::{ByteEdit, Peer};
 use yrs::sync::{Awareness, DefaultProtocol, Message, Protocol, SyncMessage};
 use yrs::types::Delta;
 use yrs::types::text::TextEvent;
@@ -36,26 +38,6 @@ const RENEW_EVERY: Duration = Duration::from_secs(15);
 
 /// Typing within this many milliseconds undoes as one step, as in Flok.
 const UNDO_CAPTURE_MS: u64 = 500;
-
-/// One replacement in editor bytes. Edits come in order: each one's offset
-/// is in the text left by the edit before it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ByteEdit {
-    pub at: usize,
-    pub delete: usize,
-    pub insert: String,
-}
-
-/// Someone else in the pane, with their caret in editor bytes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Peer {
-    pub client: u64,
-    pub name: String,
-    pub colour: String,
-    /// `anchor..head` in editor bytes; `None` while their caret is in
-    /// another pane, or hidden.
-    pub caret: Option<(usize, usize)>,
-}
 
 /// An evaluation someone sent, or this Studio sends, for one pane.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, Deserialize)]
@@ -229,7 +211,7 @@ impl Room {
     /// Bring the shared text up to the editor's. Returns the update frame.
     pub fn local_text(&mut self, text: &str) -> Option<Vec<u8>> {
         let (_, pane) = self.pane.as_ref()?;
-        let diff = super::diff::minimal_diff(&self.mirror, text)?;
+        let diff = crate::collab::diff::minimal_diff(&self.mirror, text)?;
         let doc = self.awareness.doc();
         let mut txn = doc.transact_mut_with(LOCAL);
         if diff.delete_utf16 > 0 {
@@ -324,11 +306,6 @@ impl Room {
             from: Some(0),
             to: Some(body.encode_utf16().count() as u32),
         })
-    }
-
-    /// An evaluated range in editor bytes.
-    pub fn bytes_of(&self, from: u32, to: u32) -> (usize, usize) {
-        (byte_at(&self.mirror, from), byte_at(&self.mirror, to))
     }
 
     fn publish_presence(&mut self) {

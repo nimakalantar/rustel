@@ -211,6 +211,8 @@ impl Widget for SettingsSheetView<'_> {
                 }
                 Row::SetsFolder => self.sets_folder.clone(),
                 Row::RecordingsFolder => self.recordings_folder.clone(),
+                Row::RoomPlatform => self.room_platform.clone(),
+                Row::RoomServer => self.room_server.clone(),
                 Row::GlobalPrebake => self.prebakes[PrebakeScope::Global.index()].value(),
                 Row::LocalPrebake => self.prebakes[PrebakeScope::Local.index()].value(),
                 Row::SampleCeiling => format!(

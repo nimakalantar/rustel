@@ -5,30 +5,9 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use super::link::{Down, Link, Up};
-use super::room::{ByteEdit, EvalMessage, PaneWish, Peer, Room};
+use super::room::{EvalMessage, PaneWish, Room};
 use super::target::FlokTarget;
-
-/// Where the connection stands.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CollabStatus {
-    Connecting,
-    Connected,
-    Reconnecting(String),
-}
-
-/// What changed since the last poll.
-#[derive(Debug)]
-pub enum CollabEvent {
-    Status(CollabStatus),
-    /// The pane is bound; these edits replace the scene's text with it.
-    Joined(Vec<ByteEdit>),
-    /// Text other people typed.
-    Edits(Vec<ByteEdit>),
-    /// Someone came, left, or moved their caret.
-    Peers,
-    /// Someone evaluated this pane.
-    Evaluated(EvalMessage),
-}
+use crate::collab::{ByteEdit, CollabEvent, CollabStatus, Peer};
 
 pub struct CollabSession {
     pub target: FlokTarget,
@@ -66,7 +45,7 @@ impl CollabSession {
         })
     }
 
-    pub fn room(&self) -> &Room {
+    pub fn state(&self) -> &Room {
         &self.room
     }
 
@@ -122,7 +101,10 @@ impl CollabSession {
                         continue;
                     };
                     if Some(message.doc_id.as_str()) == self.room.pane_id() {
-                        events.push(CollabEvent::Evaluated(message));
+                        events.push(CollabEvent::Evaluated {
+                            user: message.user,
+                            body: message.body,
+                        });
                     }
                 }
             }

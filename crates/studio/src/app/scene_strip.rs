@@ -493,6 +493,11 @@ impl App {
     /// Close a score's tab, the current one or another. `keep` is the set
     /// panel row to select afterwards; `None` selects the current scene's.
     fn close_score(&mut self, id: SceneId, keep: Option<PathBuf>) {
+        // Closing a scene in a room leaves the room, which the others see:
+        // the first close asks, the second goes.
+        if self.closing_leaves_session(id) {
+            return;
+        }
         // A dirty scene is written before it closes, and the file stays in
         // the folder. A scene that cannot be written stays open: its text is
         // nowhere else, and the save error says why.

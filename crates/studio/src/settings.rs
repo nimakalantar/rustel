@@ -140,6 +140,10 @@ enum Row {
     SetsFolder,
     /// Where finished audio takes are written; Enter chooses a folder.
     RecordingsFolder,
+    /// The platform shared rooms use: Flok is the one there is.
+    RoomPlatform,
+    /// The server new rooms are on: the platform's public one, or your own.
+    RoomServer,
     /// Opens the setup every set runs, kept beside the settings.
     GlobalPrebake,
     /// Opens this set's own setup, kept inside its project file.
@@ -313,6 +317,8 @@ const ROWS: &[Row] = &[
     Row::VideoCeiling,
     Row::PreviewBudget,
     Row::UnusedSampleIdle,
+    Row::RoomPlatform,
+    Row::RoomServer,
     Row::FormatIndent,
     Row::FormatLineWidth,
     Row::FormatChainStyle,
@@ -561,6 +567,7 @@ impl Row {
             | Self::FormatChainStyle
             | Self::FormatLaneSpacing
             | Self::FormatOnSave => "Formatting",
+            Self::RoomPlatform | Self::RoomServer => "Rooms",
             Self::SetsFolder
             | Self::RecordingsFolder
             | Self::GlobalPrebake
@@ -644,6 +651,8 @@ impl Row {
             Self::VizEdgeTwo => "visuals 2 edge",
             Self::SetsFolder => "sets folder",
             Self::RecordingsFolder => "recordings folder",
+            Self::RoomPlatform => "room platform",
+            Self::RoomServer => "room server",
             Self::GlobalPrebake => "global prebake",
             Self::LocalPrebake => "local prebake",
             Self::TrimRecordings => "trim recordings",
@@ -739,6 +748,10 @@ impl Row {
             Self::VizEdgeTwo => "where the second visuals dock sits",
             Self::SetsFolder => "where new sets are made · Enter chooses one",
             Self::RecordingsFolder => "where finished takes are saved · Enter chooses one",
+            Self::RoomPlatform => "the service shared rooms use · Enter picks another",
+            Self::RoomServer => {
+                "where new rooms are made · Enter changes it · empty is the platform's own"
+            }
             Self::GlobalPrebake => "setup run before every set · Enter opens it",
             Self::LocalPrebake => "this set's own setup · Enter opens it",
             Self::TrimRecordings => "a take's silence is trimmed before it is saved",
@@ -1036,6 +1049,8 @@ pub enum SettingsAction {
     ChooseSetsFolder,
     /// Enter on the recordings folder row: the sheet hands over to a picker.
     ChooseRecordingsFolder,
+    NextRoomPlatform,
+    ChooseRoomServer,
     EditVimMappingsPath,
     ResetVimMappingsPath,
     /// Enter on the sample cache row: empty it. Armed by a first Enter;
@@ -1912,6 +1927,8 @@ impl SettingsSheet {
                 | Row::LocalPrebake
                 | Row::SetsFolder
                 | Row::RecordingsFolder
+                | Row::RoomPlatform
+                | Row::RoomServer
                 | Row::CacheDefaults
                 | Row::RefreshSources
                 | Row::SampleCache => {}
@@ -1995,6 +2012,8 @@ impl SettingsSheet {
                     None if row == Some(&Row::RecordingsFolder) => {
                         SettingsAction::ChooseRecordingsFolder
                     }
+                    None if row == Some(&Row::RoomPlatform) => SettingsAction::NextRoomPlatform,
+                    None if row == Some(&Row::RoomServer) => SettingsAction::ChooseRoomServer,
                     None if row == Some(&Row::SampleCache) => SettingsAction::ClearSampleCache,
                     #[cfg(feature = "hydra")]
                     None if row == Some(&Row::HydraWebcam) => {

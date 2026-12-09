@@ -381,8 +381,8 @@ pub struct StudioOptions {
     /// Join the Link session at start. Not kept between runs: joining is
     /// a thing done on purpose, each time.
     pub link: bool,
-    /// Join a Flok (`flok.cc`) collaborative session at start (room name or URL).
-    pub flok: Option<String>,
+    /// A shared room to join at start, by name or link.
+    pub room: Option<String>,
     /// Optional process-level cancellation observed by the UI loop. CLI
     /// frontends use this to turn SIGINT/SIGTERM into graceful restoration.
     pub cancellation: Option<Arc<AtomicBool>>,
@@ -436,7 +436,7 @@ impl StudioOptions {
             output_buffer_frames: None,
             input: None,
             link: false,
-            flok: None,
+            room: None,
             cancellation: None,
             recording: None,
             build_features: &[],
@@ -1010,9 +1010,14 @@ struct App {
     /// it was checked at.
     lint: HashMap<SceneId, LintResult>,
     /// Active Flok (`flok.cc`) collaborative sessions, keyed by scene ID.
-    collab_sessions: HashMap<SceneId, collab::FlokScene>,
-    /// A Flok room waiting for the name to join it as.
-    pending_flok: Option<String>,
+    collab_sessions: HashMap<SceneId, collab::SharedScene>,
+    /// A room waiting for the name to join it as.
+    pending_session: Option<collab::PendingSession>,
+    /// A scene whose close was asked once: closing it leaves its room, so
+    /// the next close confirms and anything else calls it off.
+    leave_armed: Option<SceneId>,
+    /// While one keypress is handled, the scene that press confirms leaving.
+    leave_answer: Option<SceneId>,
     /// The header's dialect word for one text revision: the check parses
     /// the score, and the header is drawn every frame.
     dialect: std::cell::Cell<Option<(SceneId, Revision, bool)>>,
@@ -1891,7 +1896,9 @@ impl App {
             linter: Linter::spawn().map_err(RuntimeError::Io)?,
             lint: HashMap::new(),
             collab_sessions: HashMap::new(),
-            pending_flok: None,
+            pending_session: None,
+            leave_armed: None,
+            leave_answer: None,
             dialect: std::cell::Cell::new(None),
             // Check what was opened before anything is typed.
             lint_pending: true,
@@ -2229,8 +2236,8 @@ impl App {
         // And at the levels it was left at, rather than at unity.
         app.restore_set_levels();
         app.rebuild_slider_spans();
-        if let Some(flok) = app.options.flok.clone()
-            && let Err(reason) = app.ask_flok_name(&flok)
+        if let Some(room) = app.options.room.clone()
+            && let Err(reason) = app.ask_flok_name(&room)
         {
             app.set_error(ErrorOwner::Interface, reason);
         }

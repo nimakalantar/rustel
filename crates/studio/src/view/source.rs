@@ -353,6 +353,9 @@ fn draw_peers(
         })
         .collect::<Vec<_>>();
     let left = area.x.saturating_add(gutter);
+    // Name tags already drawn, as `(row, from, to)`: two carets in one
+    // place set their tags side by side rather than one over the other.
+    let mut tags: Vec<(u16, u16, u16)> = Vec::new();
     for peer in peers {
         let tint = tint(peer.colour, theme.background);
         let (from, to) = (peer.anchor.min(peer.head), peer.anchor.max(peer.head));
@@ -385,11 +388,20 @@ fn draw_peers(
         } else {
             continue;
         };
+        let label = format!(" {} ", peer.name);
+        let width = u16::try_from(label.chars().count()).unwrap_or(u16::MAX);
+        let mut x = x;
+        while let Some(&(_, _, to)) = tags
+            .iter()
+            .find(|&&(row, from, to)| row == label_y && x < to && from < x.saturating_add(width))
+        {
+            x = to.saturating_add(1);
+        }
         let room = area.right().saturating_sub(x) as usize;
         if room == 0 {
             continue;
         }
-        let label = format!(" {} ", peer.name);
+        tags.push((label_y, x, x.saturating_add(width)));
         let style = Style::default()
             .bg(peer.colour)
             .fg(Color::Black)
@@ -1384,6 +1396,31 @@ mod tests {
 
     /// Render one source row through the decoration pipeline and return the
     /// style landing on the cell for byte `offset`.
+    #[test]
+    fn name_tags_at_one_caret_sit_side_by_side() {
+        let theme = theme();
+        let mut editor = Editor::new("s(\"bd\")\n").unwrap();
+        let area = Rect::new(0, 0, 40, 4);
+        let grid = source_grid(&editor, area, true);
+        editor.set_view_size(usize::from(grid.width), usize::from(grid.height));
+        let map = editor.screen_map(grid).unwrap();
+        let mut buffer = Buffer::empty(area);
+        let mark = |name: &str, own| crate::view::PeerMark {
+            name: name.into(),
+            colour: Color::Rgb(48, 188, 237),
+            anchor: 2,
+            head: 2,
+            own,
+        };
+        let marks = [mark("ana", false), mark("sam", true)];
+        let gutter = gutter_width(&editor, true);
+        draw_peers(&mut buffer, &map, &marks, &theme, area, gutter);
+        let row: String = (0..area.width)
+            .map(|x| buffer.cell((x, 1)).expect("cell").symbol())
+            .collect();
+        assert!(row.contains(" ana ") && row.contains(" sam "), "{row}");
+    }
+
     fn styled_cell(
         theme: &Theme,
         source: &str,

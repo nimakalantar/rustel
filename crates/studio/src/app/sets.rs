@@ -846,6 +846,7 @@ impl App {
                 prompt,
                 SetPrompt::SetsFolder
                     | SetPrompt::RecordingsFolder
+                    | SetPrompt::RoomServer
                     | SetPrompt::LocalSampleFolder
                     | SetPrompt::EditSource
                     | SetPrompt::VimMappingsPath
@@ -870,6 +871,7 @@ impl App {
             prompt,
             SetPrompt::SetsFolder
                 | SetPrompt::RecordingsFolder
+                | SetPrompt::RoomServer
                 | SetPrompt::LocalSampleFolder
                 | SetPrompt::EditSource
                 | SetPrompt::VimMappingsPath
@@ -932,10 +934,7 @@ impl App {
                 picker.offer(&self.scenes.name());
                 picker
             }
-            SetPrompt::JoinFlok => FilePicker::naming(
-                "join a Flok room (room name or https://flok.cc/s/…)",
-                "connects to flok.cc",
-            ),
+            SetPrompt::JoinFlok => FilePicker::naming("join a room (its name or link)", "joins it"),
             SetPrompt::FlokName => {
                 let mut picker = FilePicker::naming("your name in the room", "joins the room");
                 if let Some(name) = self.prefs.flok_name.as_deref() {
@@ -948,6 +947,11 @@ impl App {
                     FilePicker::new("sets folder", "keeps new sets there", Vec::new(), &root)
                         .choosing_folders();
                 picker.offer(&shorten_home(&root));
+                picker
+            }
+            SetPrompt::RoomServer => {
+                let mut picker = FilePicker::text("room server", "makes new rooms there");
+                picker.offer(&self.collab_server());
                 picker
             }
             SetPrompt::RecordingsFolder => {
@@ -1056,7 +1060,7 @@ impl App {
                 "rename the set - type the new name and press Enter · Esc back".into()
             }
             SetPrompt::JoinFlok => {
-                "join a Flok room - type a room name or flok.cc URL · Enter goes on · Esc back"
+                "join a room - type its name or the link someone sent · Enter goes on · Esc back"
                     .into()
             }
             SetPrompt::FlokName => {
@@ -1068,6 +1072,10 @@ impl App {
             }
             SetPrompt::RecordingsFolder => {
                 "recordings folder - type a path, or Tab to browse and Enter on . · Esc back".into()
+            }
+            SetPrompt::RoomServer => {
+                "room server - type its address, or clear it for the platform's own · Esc back"
+                    .into()
             }
             SetPrompt::LocalSampleFolder => {
                 "local samples folder - type a path, or Tab to browse and Enter on . · Esc back"
@@ -1181,6 +1189,7 @@ impl App {
                 }
                 SetPrompt::SetsFolder => self.choose_sets_folder(&path),
                 SetPrompt::RecordingsFolder => self.choose_recordings_folder(&path),
+                SetPrompt::RoomServer => self.choose_room_server(&path.to_string_lossy()),
                 SetPrompt::LocalSampleFolder => self.choose_local_sample_folder(&path),
                 SetPrompt::EditSource => self.edit_typed_source(&path.to_string_lossy()),
                 SetPrompt::VimMappingsPath => {
@@ -2215,6 +2224,8 @@ pub(super) enum SetPrompt {
     FlokName,
     SetsFolder,
     RecordingsFolder,
+    /// The server new rooms are on, for the settings sheet.
+    RoomServer,
     /// The folder `samples('local:')` reads, for the permissions page.
     LocalSampleFolder,
     /// A source of the permissions page, to cut down to its domain. Which

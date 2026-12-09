@@ -887,6 +887,16 @@ impl App {
                 self.sync_settings_webcam_preview();
                 return true;
             }
+            SettingsAction::ChooseRoomServer => {
+                self.settings_sheet = Some(sheet);
+                self.open_set_prompt(SetPrompt::RoomServer);
+                return true;
+            }
+            SettingsAction::NextRoomPlatform => {
+                self.settings_sheet = Some(sheet);
+                self.next_room_platform();
+                return true;
+            }
             SettingsAction::EditVimMappingsPath => {
                 self.settings_sheet = Some(sheet);
                 self.open_set_prompt(SetPrompt::VimMappingsPath);

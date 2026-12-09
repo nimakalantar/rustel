@@ -102,13 +102,13 @@ pub enum MenuAction {
     SceneRewind,
     /// Write this scene in a language: its file takes that extension.
     SceneLanguage(Language),
-    /// Prompt for a Flok (`flok.cc`) room name or URL and join live collab.
+    /// Start a new shared room on the configured platform and join it.
+    HostRoom,
+    /// Prompt for a room name or link and join it.
     JoinFlok,
-    /// Disconnect the active scene from its Flok collab session.
-    LeaveFlok,
-    /// Open the active scene's Flok room on the web.
+    /// Open the active scene's room on the web.
     OpenFlok,
-    /// Copy the active scene's Flok room link.
+    /// Copy the active scene's room link.
     CopyFlokLink,
     /// Toggle strict Web-Strudel compatibility mode on a `.strudel` scene.
     WebStrudelCompat,
@@ -1614,12 +1614,11 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             )
             .enabled(!cx.on_prebake),
             MenuItem::separator(),
-            MenuItem::action(MenuAction::JoinFlok, "Join Flok room…", 'i', ""),
-            MenuItem::action(MenuAction::LeaveFlok, "Leave Flok room", 'v', "")
+            MenuItem::action(MenuAction::HostRoom, "Host a room", 'h', ""),
+            MenuItem::action(MenuAction::JoinFlok, "Join room…", 'i', ""),
+            MenuItem::action(MenuAction::OpenFlok, "Open room in browser", 'b', "")
                 .enabled(cx.in_flok_collab),
-            MenuItem::action(MenuAction::OpenFlok, "Open Flok room in browser", 'b', "")
-                .enabled(cx.in_flok_collab),
-            MenuItem::action(MenuAction::CopyFlokLink, "Copy Flok room link", 'y', "")
+            MenuItem::action(MenuAction::CopyFlokLink, "Copy room link", 'y', "")
                 .enabled(cx.in_flok_collab),
             MenuItem::new(
                 MenuItemKind::Toggle {
