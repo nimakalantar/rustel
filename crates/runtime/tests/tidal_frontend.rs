@@ -110,6 +110,28 @@ fn tidal_evaluates_lanes_operators_sections_lambdas_bindings_and_offsets() {
         assert_eq!(starts, [bd], "{score}");
     }
 
+    // Every operator family takes its side from the bars, and `1%4` is a
+    // ratio.
+    for (score, expected) in [
+        (r#"n "0 1" |< n "5 6 7""#, &[0.0, 1.0][..]),
+        (r#"n "0 1" <| n "5 6 7""#, &[0.0, 0.0, 1.0]),
+        (r#"n ("0 5" |% 3)"#, &[0.0, 2.0]),
+        (r#"n ("2" |** 3)"#, &[8.0]),
+        (r#"n "0 1" ||+ n "10 20""#, &[10.0, 20.0, 11.0, 21.0]),
+        (r#"n ("1 2" * 2 |+ (1%4))"#, &[2.25, 4.25]),
+    ] {
+        let score = format!("tidal`{score}`");
+        session.evaluate(&score).expect(&score);
+        let mut haps = session.query(Fraction::ZERO, Fraction::ONE).expect(&score);
+        haps.sort_by_key(|h| h.whole().map(|whole| whole.begin));
+        let values: Vec<f64> = haps
+            .iter()
+            .filter(|h| h.has_onset())
+            .filter_map(|h| h.value.as_object()?.get("n")?.as_f64())
+            .collect();
+        assert_eq!(values, expected, "{score}");
+    }
+
     // `up` is Tidal's word for `note`.
     session
         .evaluate(r#"tidal`up "0 12" # s "arpy"`"#)
