@@ -455,17 +455,17 @@ fn eval_op<'js>(
                 rquickjs::Class::instance(ctx.clone(), TidalCompose { left, right })?.into_value(),
             );
         }
+        // `t ~> p` plays `p` later by `t`, and `t <~ p` earlier: the time
+        // is on the left, as in TidalCycles.
         "~>" => {
-            let l = reify_value(ctx, left)?;
-            let r = reify_value(ctx, right)?;
-            let late: Function = l.get("late")?;
-            return late.call((This(l), r));
+            let pattern = reify_value(ctx, right)?;
+            let late: Function = pattern.get("late")?;
+            return late.call((This(pattern), left));
         }
         "<~" => {
-            let l = reify_value(ctx, left)?;
-            let r = reify_value(ctx, right)?;
-            let early: Function = l.get("early")?;
-            return early.call((This(l), r));
+            let pattern = reify_value(ctx, right)?;
+            let early: Function = pattern.get("early")?;
+            return early.call((This(pattern), left));
         }
         "<$>" => {
             let r = reify_value(ctx, right)?;

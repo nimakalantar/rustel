@@ -87,6 +87,29 @@ fn tidal_evaluates_lanes_operators_sections_lambdas_bindings_and_offsets() {
         "{notes:?}"
     );
 
+    // `t ~> p` plays `p` later by `t` and `t <~ p` earlier, and a section
+    // of either is a function, as in `every 1 (0.25 <~)`.
+    for (score, bd) in [
+        (r#"tidal`0.25 ~> s "bd sn"`"#, Fraction::new(1, 4)),
+        (r#"tidal`(0.25 ~>) $ s "bd sn"`"#, Fraction::new(1, 4)),
+        (r#"tidal`"<0.25>" ~> s "bd sn"`"#, Fraction::new(1, 4)),
+        (r#"tidal`0.25 <~ s "bd sn"`"#, Fraction::new(3, 4)),
+        (
+            r#"tidal`every 1 (0.25 <~) $ s "bd sn"`"#,
+            Fraction::new(3, 4),
+        ),
+    ] {
+        session.evaluate(score).expect(score);
+        let haps = session.query(Fraction::ZERO, Fraction::ONE).expect(score);
+        let starts: Vec<Fraction> = haps
+            .iter()
+            .filter(|h| h.value.as_object().and_then(|o| o.get("s")?.as_str()) == Some("bd"))
+            .filter_map(|h| h.whole().map(|whole| whole.begin))
+            .filter(|begin| *begin >= Fraction::ZERO)
+            .collect();
+        assert_eq!(starts, [bd], "{score}");
+    }
+
     // `superimpose` takes one function, Haskell-style.
     session
         .evaluate(r#"tidal`superimpose (fast 2 . rev) $ s "bd sn hh cp"`"#)

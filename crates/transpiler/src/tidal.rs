@@ -739,6 +739,14 @@ impl Parser {
                     if prec < min_prec {
                         break;
                     }
+                    // `(0.25 <~)` is a left section: the operator is the
+                    // section's, and the bracket around it takes it.
+                    if matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(TokenKind::RParen)
+                    ) {
+                        break;
+                    }
                     let op = op.clone();
                     self.bump();
                     let next_min = match assoc {
