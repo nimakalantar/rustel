@@ -1079,6 +1079,17 @@ fn non_scalar_speech_note() -> VoiceError {
     VoiceError::InvalidControl("talkit: note must be a note name or a MIDI number".into())
 }
 
+/// The region of the sample an event plays, as `slice` and `chop` name it when
+/// they cut an event whose `begin`/`end` already name one.
+fn played_region(object: &serde_json::Map<String, serde_json::Value>) -> Option<(f64, f64)> {
+    let range = object.get("_region")?.as_array()?;
+    let [begin, end] = range.as_slice() else {
+        return None;
+    };
+    let (begin, end) = (begin.as_f64()?, end.as_f64()?);
+    (end > begin).then_some((begin, end))
+}
+
 pub(super) fn sample_controls(
     object: &serde_json::Map<String, serde_json::Value>,
     samples: &dyn SampleLookup,
@@ -1255,6 +1266,75 @@ pub(super) fn sample_controls(
     if !(0.0..=1.0).contains(&begin) || !(0.0..=1.0).contains(&end) || end <= begin {
         return Err(slice_refusal(begin, end).into());
     }
+    // The pair is a part of the sound, and `_region` - which `slice` and `chop`
+    // write - says what it is a part of. Without one the pair is the whole of
+    // what the event plays, as a score writing `begin`/`end` means it.
+    let (id, natural_duration_secs, body) =
+        match optional_f64(object.get("timeStretch"), "timeStretch")? {
+            None => (id, natural_duration_secs, None),
+            Some(_) if soundfont => {
+                return Err(VoiceError::InvalidControl(
+                "timeStretch: a gm_* zone plays one recorded note per key and cannot be stretched"
+                    .into(),
+            ));
+            }
+            // A ratio of one is the sample itself: no render, no extra slot.
+            Some(ratio) if rustel_audio::time_stretch::settled_ratio(ratio)? == 1.0 => {
+                (id, natural_duration_secs, None)
+            }
+            Some(ratio) => {
+                // What the body holds, and where in it this event starts and
+                // stops. A pair a score wrote IS the region, so the body plays
+                // whole; a pair `slice` or `chop` wrote is a part of the region
+                // it named, so it is read as a position in the body.
+                let (region, part) = match played_region(object) {
+                    Some((from, to)) => (
+                        (from, to),
+                        ((begin - from) / (to - from), (end - from) / (to - from)),
+                    ),
+                    None => ((begin, end), (0.0, 1.0)),
+                };
+                match samples.time_stretch(name, n, midi, region, ratio) {
+                    SampleResolution::Found {
+                        id, duration_secs, ..
+                    } => (id, duration_secs, Some((part.0, part.1, region))),
+                    SampleResolution::Loading => {
+                        // Never fatal, like a sample that has not finished loading.
+                        return Err(VoiceError::SampleLoading(format!(
+                            "sample \"{name}:{n}\" is still stretching"
+                        )));
+                    }
+                    SampleResolution::Failed => {
+                        return Err(VoiceError::SampleFailed(format!(
+                            "sample \"{name}:{n}\" could not be stretched to {ratio}x"
+                        )));
+                    }
+                    SampleResolution::Unknown => {
+                        return Err(VoiceError::InvalidControl(format!(
+                            "timeStretch: this host cannot stretch sample \"{name}\""
+                        )));
+                    }
+                }
+            }
+        };
+    let (begin, end) = match body {
+        None => (begin, end),
+        Some((part_begin, part_end, (from, to))) => {
+            // A slice composes inside the region, so its bounds land inside to
+            // within a rounding step; a control that missed - `striate` names
+            // positions in the sound rather than parts of a region - has
+            // nothing to play and says so.
+            const STEP: f64 = 1e-9;
+            let outside = |at: f64| !(-STEP..=1.0 + STEP).contains(&at);
+            if outside(part_begin) || outside(part_end) {
+                return Err(VoiceError::InvalidControl(format!(
+                    "timeStretch: this plays {begin:.4} to {end:.4} of the sound, which is outside \
+                     the {from:.4} to {to:.4} it is stretched from"
+                )));
+            }
+            (part_begin.clamp(0.0, 1.0), part_end.clamp(0.0, 1.0))
+        }
+    };
     // `playbackRate = |speed| * 2^(transpose/12)`; the library already
     // derived `transpose` from this hap's midi and the bank's shape.
     // `unit: 'c'` scales the rate by the buffer duration; other units are
