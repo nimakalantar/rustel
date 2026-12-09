@@ -295,6 +295,15 @@ impl Widget for EditorPane<'_> {
             }
         }
 
+        draw_peers(
+            buffer,
+            self.map,
+            self.decorations.peers,
+            theme,
+            self.area,
+            gutter,
+        );
+
         for (id, (y, height, offset, full_height)) in virtual_groups {
             let visual_area = Rect::new(
                 self.area.x.saturating_add(gutter),
@@ -317,6 +326,105 @@ impl Widget for EditorPane<'_> {
                 );
             }
         }
+    }
+}
+
+/// Other people's selections, carets and names, as Flok draws them: the
+/// selection in a light tint of their colour, the caret cell in their
+/// colour, and their name in black on that colour just below the caret,
+/// or above it on the pane's last row.
+fn draw_peers(
+    buffer: &mut Buffer,
+    map: &ScreenMap,
+    peers: &[crate::view::PeerMark],
+    theme: &Theme,
+    area: Rect,
+    gutter: u16,
+) {
+    if peers.is_empty() {
+        return;
+    }
+    let rows = map
+        .rows()
+        .iter()
+        .filter_map(|row| match row {
+            ScreenRow::Text(row) => Some(row),
+            ScreenRow::Virtual(_) => None,
+        })
+        .collect::<Vec<_>>();
+    let left = area.x.saturating_add(gutter);
+    for peer in peers {
+        let tint = tint(peer.colour, theme.background);
+        let (from, to) = (peer.anchor.min(peer.head), peer.anchor.max(peer.head));
+        if from < to {
+            for row in &rows {
+                for cell in &row.cells {
+                    if cell.bytes.start.0 < to && cell.bytes.end.0 > from {
+                        for x in cell.screen_x.clone() {
+                            if let Some(spot) = buffer.cell_mut((x, row.screen_y)) {
+                                spot.set_bg(tint);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let Some((x, y)) = caret_cell(&rows, peer.head, left) else {
+            continue;
+        };
+        if x < area.right()
+            && let Some(spot) = buffer.cell_mut((x, y))
+        {
+            spot.set_bg(peer.colour).set_fg(Color::Black);
+        }
+        let label_y = if y + 1 < area.bottom() {
+            y + 1
+        } else if y > area.y {
+            y - 1
+        } else {
+            continue;
+        };
+        let room = area.right().saturating_sub(x) as usize;
+        if room == 0 {
+            continue;
+        }
+        let label = format!(" {} ", peer.name);
+        let style = Style::default()
+            .bg(peer.colour)
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD);
+        buffer.set_stringn(x, label_y, label, room, style);
+    }
+}
+
+/// The screen cell of a caret at byte `head`: the cell that starts there,
+/// else the column after a row that ends there.
+fn caret_cell(rows: &[&TextRow], head: usize, left: u16) -> Option<(u16, u16)> {
+    let mut end_of_row = None;
+    for row in rows {
+        if let Some(cell) = row.cells.iter().find(|cell| cell.bytes.start.0 == head) {
+            return Some((cell.screen_x.start, row.screen_y));
+        }
+        if row.content.end.0 == head {
+            let x = row
+                .cells
+                .last()
+                .map_or(left.saturating_add(row.hanging), |cell| cell.screen_x.end);
+            end_of_row = Some((x, row.screen_y));
+        }
+    }
+    end_of_row
+}
+
+/// A quarter of `colour` over `background`, Flok's light selection.
+fn tint(colour: Color, background: Color) -> Color {
+    match (colour, background) {
+        (Color::Rgb(r, g, b), Color::Rgb(br, bg, bb)) => {
+            let mix = |c: u8, base: u8| ((u16::from(c) + 3 * u16::from(base)) / 4) as u8;
+            Color::Rgb(mix(r, br), mix(g, bg), mix(b, bb))
+        }
+        (Color::Rgb(r, g, b), _) => Color::Rgb(r / 4, g / 4, b / 4),
+        (other, _) => other,
     }
 }
 

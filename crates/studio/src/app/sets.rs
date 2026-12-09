@@ -933,9 +933,16 @@ impl App {
                 picker
             }
             SetPrompt::JoinFlok => FilePicker::naming(
-                "join Flok collab (room name or https://flok.cc/s/…)",
+                "join a Flok room (room name or https://flok.cc/s/…)",
                 "connects to flok.cc",
             ),
+            SetPrompt::FlokName => {
+                let mut picker = FilePicker::naming("your name in the room", "joins the room");
+                if let Some(name) = self.prefs.flok_name.as_deref() {
+                    picker.offer(name);
+                }
+                picker
+            }
             SetPrompt::SetsFolder => {
                 let mut picker =
                     FilePicker::new("sets folder", "keeps new sets there", Vec::new(), &root)
@@ -1049,7 +1056,11 @@ impl App {
                 "rename the set - type the new name and press Enter · Esc back".into()
             }
             SetPrompt::JoinFlok => {
-                "join Flok collab - enter a room name or flok.cc URL · Enter connects · Esc back"
+                "join a Flok room - type a room name or flok.cc URL · Enter goes on · Esc back"
+                    .into()
+            }
+            SetPrompt::FlokName => {
+                "your name in the room - others see it beside your caret · Enter joins · Esc back"
                     .into()
             }
             SetPrompt::SetsFolder => {
@@ -1150,7 +1161,16 @@ impl App {
                 }
                 SetPrompt::JoinFlok => {
                     let spec = path.to_string_lossy().trim().to_owned();
-                    match self.join_flok_collab(&spec) {
+                    // On success the name prompt takes this one's place.
+                    if let Err(reason) = self.ask_flok_name(&spec)
+                        && let Some((_, picker)) = self.set_prompt.as_mut()
+                    {
+                        picker.error = Some(reason);
+                    }
+                }
+                SetPrompt::FlokName => {
+                    let name = path.to_string_lossy().into_owned();
+                    match self.join_flok_as(&name) {
                         Ok(()) => self.close_set_prompt(),
                         Err(reason) => {
                             if let Some((_, picker)) = self.set_prompt.as_mut() {
@@ -2191,6 +2211,8 @@ pub(super) enum SetPrompt {
     RenameSet,
     /// A Flok (`flok.cc`) room name or URL to join as a live collaborative tab.
     JoinFlok,
+    /// The name to join that room as: the last one is offered.
+    FlokName,
     SetsFolder,
     RecordingsFolder,
     /// The folder `samples('local:')` reads, for the permissions page.

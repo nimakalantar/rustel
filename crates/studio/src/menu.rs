@@ -1610,8 +1610,8 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             )
             .enabled(!cx.on_prebake),
             MenuItem::separator(),
-            MenuItem::action(MenuAction::JoinFlok, "Join Flok collab…", 'b', ""),
-            MenuItem::action(MenuAction::LeaveFlok, "Leave Flok collab", 'v', "")
+            MenuItem::action(MenuAction::JoinFlok, "Join Flok room…", 'j', ""),
+            MenuItem::action(MenuAction::LeaveFlok, "Leave Flok room", 'v', "")
                 .enabled(cx.in_flok_collab),
             MenuItem::new(
                 MenuItemKind::Toggle {

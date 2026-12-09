@@ -181,6 +181,19 @@ pub struct Decorations<'a> {
     pub brackets: &'a [(usize, usize, bool)],
     /// Tempo calls the score makes that an outside clock overrides.
     pub overridden: &'a [(usize, usize)],
+    /// Other people's carets in a shared room.
+    pub peers: &'a [PeerMark],
+}
+
+/// Someone else's caret and selection in a shared text, with the name the
+/// room shows beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerMark {
+    pub name: String,
+    pub colour: Color,
+    /// Editor bytes; equal when nothing is selected.
+    pub anchor: usize,
+    pub head: usize,
 }
 
 /// Whether the scene being edited would play perfectly on the next update:

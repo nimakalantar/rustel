@@ -1001,7 +1001,12 @@ struct App {
     /// it was checked at.
     lint: HashMap<SceneId, LintResult>,
     /// Active Flok (`flok.cc`) collaborative sessions, keyed by scene ID.
-    collab_sessions: HashMap<SceneId, super::collab::CollabSession>,
+    collab_sessions: HashMap<SceneId, collab::FlokScene>,
+    /// A Flok room waiting for the name to join it as.
+    pending_flok: Option<String>,
+    /// The header's dialect word for one text revision: the check parses
+    /// the score, and the header is drawn every frame.
+    dialect: std::cell::Cell<Option<(SceneId, Revision, bool)>>,
     /// The text changed since it was last handed to the linter.
     lint_pending: bool,
     /// An edit paused and auto evaluate is owed a look at the text, once
@@ -1871,6 +1876,8 @@ impl App {
             linter: Linter::spawn().map_err(RuntimeError::Io)?,
             lint: HashMap::new(),
             collab_sessions: HashMap::new(),
+            pending_flok: None,
+            dialect: std::cell::Cell::new(None),
             // Check what was opened before anything is typed.
             lint_pending: true,
             auto_evaluate_due: false,
@@ -2208,7 +2215,7 @@ impl App {
         app.restore_set_levels();
         app.rebuild_slider_spans();
         if let Some(flok) = app.options.flok.clone()
-            && let Err(reason) = app.join_flok_collab(&flok)
+            && let Err(reason) = app.ask_flok_name(&flok)
         {
             app.set_error(ErrorOwner::Interface, reason);
         }

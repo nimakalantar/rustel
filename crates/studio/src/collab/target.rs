@@ -16,6 +16,9 @@ pub struct FlokTarget {
     /// Full WebSocket URL including the `y-websocket` room path
     /// (e.g. `wss://flok.cc/doc/my-jam`).
     pub ws_url: String,
+    /// Flok's evaluation channel (`wss://flok.cc/pubsub`); `None` for a
+    /// bare `y-websocket` server, which has no such channel.
+    pub pubsub_url: Option<String>,
     /// Room / session identifier (e.g. `my-jam`).
     pub room: String,
     /// Compact human-readable label (e.g. `flok.cc/s/my-jam`).
@@ -93,6 +96,7 @@ pub fn parse_flok_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
 
     Ok(FlokTarget {
         ws_url: format!("wss://{DEFAULT_FLOK_HOST}/doc/{room_part}"),
+        pubsub_url: Some(format!("wss://{DEFAULT_FLOK_HOST}/pubsub")),
         room: room_part.to_owned(),
         display: format!("{DEFAULT_FLOK_HOST}/s/{room_part}"),
         doc_id,
@@ -120,28 +124,28 @@ fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
         .map(|s| s.filter(|seg| !seg.is_empty()).collect())
         .unwrap_or_default();
 
-    let (ws_path, room) = match segments.as_slice() {
+    let (ws_path, room, flok) = match segments.as_slice() {
         // Incomplete Flok paths without a room segment
         ["s"] | ["doc"] => return Err(ParseTargetError::MissingRoom),
         // Browser URL: https://flok.cc/s/<room>
         ["s", room] | ["s", room, ..] => {
             validate_room_name(room)?;
-            (format!("/doc/{room}"), (*room).to_owned())
+            (format!("/doc/{room}"), (*room).to_owned(), true)
         }
         // Direct Flok y-websocket URL: wss://flok.cc/doc/<room>
         ["doc", room] | ["doc", room, ..] => {
             validate_room_name(room)?;
-            (format!("/doc/{room}"), (*room).to_owned())
+            (format!("/doc/{room}"), (*room).to_owned(), true)
         }
         // Generic y-websocket URL: ws://host:1234/<room>
         [room] if matches!(parsed.scheme(), "ws" | "wss") => {
             validate_room_name(room)?;
-            (format!("/{room}"), (*room).to_owned())
+            (format!("/{room}"), (*room).to_owned(), false)
         }
         // Bare host with room path under http(s), e.g. https://flok.cc/<room>
         [room] => {
             validate_room_name(room)?;
-            (format!("/doc/{room}"), (*room).to_owned())
+            (format!("/doc/{room}"), (*room).to_owned(), true)
         }
         _ => return Err(ParseTargetError::MissingRoom),
     };
@@ -156,6 +160,7 @@ fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
     let display = format!("{host_port}/s/{room}");
     Ok(FlokTarget {
         ws_url: format!("{ws_scheme}://{host_port}{ws_path}"),
+        pubsub_url: flok.then(|| format!("{ws_scheme}://{host_port}/pubsub")),
         room,
         display,
         doc_id,

@@ -60,21 +60,6 @@ pub fn minimal_diff<'a>(old: &str, new: &'a str) -> Option<TextDiff<'a>> {
     })
 }
 
-/// Map a byte offset (such as the editor caret) through a remote replacement so
-/// the caret stays anchored to the surrounding text as naturally as possible.
-pub fn map_offset_through_diff(offset: usize, diff: &TextDiff<'_>) -> usize {
-    let delete_end = diff.start_byte.saturating_add(diff.delete_bytes);
-    if offset <= diff.start_byte {
-        offset
-    } else if offset >= delete_end {
-        offset
-            .saturating_sub(diff.delete_bytes)
-            .saturating_add(diff.insert.len())
-    } else {
-        diff.start_byte.saturating_add(diff.insert.len())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,12 +102,5 @@ mod tests {
         assert_eq!(diff.start_utf16, 3);
         assert_eq!(diff.delete_utf16, 1);
         assert_eq!(diff.insert, "c");
-    }
-
-    #[test]
-    fn caret_mapping_tracks_remote_edits() {
-        let diff = minimal_diff("abc def", "abc XY def").expect("diff");
-        assert_eq!(map_offset_through_diff(2, &diff), 2);
-        assert_eq!(map_offset_through_diff(6, &diff), 9);
     }
 }

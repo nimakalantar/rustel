@@ -352,6 +352,17 @@ pub struct Editor {
     vim: vim::VimState,
     vim_remap: vim::remap::RemapState,
     find: find::FindState,
+    /// Undo and redo asked of a shared text, for its owner to carry out:
+    /// `None` while the editor keeps its own history.
+    shared_steps: Option<Vec<SharedStep>>,
+}
+
+/// An undo or redo of a text other people edit too. Only the person's own
+/// edits undo, so the shared document, not this editor, owns the history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SharedStep {
+    Undo,
+    Redo,
 }
 
 impl Editor {
@@ -381,7 +392,25 @@ impl Editor {
             vim: vim::VimState::default(),
             vim_remap: vim::remap::RemapState::default(),
             find: find::FindState::default(),
+            shared_steps: None,
         })
+    }
+
+    /// Hand undo and redo to the shared text's owner, or take them back.
+    pub fn share_history(&mut self, shared: bool) {
+        self.shared_steps = shared.then(Vec::new);
+    }
+
+    pub fn history_is_shared(&self) -> bool {
+        self.shared_steps.is_some()
+    }
+
+    /// The undos and redos asked for since the last call.
+    pub fn take_shared_steps(&mut self) -> Vec<SharedStep> {
+        self.shared_steps
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub fn document(&self) -> &Document {
@@ -914,6 +943,10 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> Result<bool, EditorError> {
+        if let Some(steps) = self.shared_steps.as_mut() {
+            steps.push(SharedStep::Undo);
+            return Ok(true);
+        }
         let before = self.document.revision();
         let Some(change) = self.history.undo(&mut self.document)? else {
             return Ok(false);
@@ -932,6 +965,10 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> Result<bool, EditorError> {
+        if let Some(steps) = self.shared_steps.as_mut() {
+            steps.push(SharedStep::Redo);
+            return Ok(true);
+        }
         let before = self.document.revision();
         let Some(change) = self.history.redo(&mut self.document)? else {
             return Ok(false);

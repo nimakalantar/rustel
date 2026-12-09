@@ -340,6 +340,9 @@ pub struct StudioPrefs {
     /// The sets opened lately, newest first, for File > Open recent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_sets: Vec<String>,
+    /// The name last confirmed for a Flok room, offered the next time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flok_name: Option<String>,
     /// Whether the set panel was open, so it comes back open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_panel: Option<bool>,

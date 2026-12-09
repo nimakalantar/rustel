@@ -36,6 +36,7 @@ struct FrameInputs {
     overridden_ranges: Vec<Vec<(usize, usize)>>,
     bracket_ranges: Vec<Vec<(usize, usize, bool)>>,
     lint_ranges: Vec<Vec<(usize, usize)>>,
+    peer_marks: Vec<Vec<view::PeerMark>>,
     flashing: bool,
     locating_caret: Option<f32>,
     playing_scene: Option<SceneId>,
@@ -748,6 +749,11 @@ impl App {
             .iter()
             .map(|pane| self.lint_ranges(pane.scene))
             .collect::<Vec<_>>();
+        let peer_marks = self
+            .panes
+            .iter()
+            .map(|pane| self.peer_marks_for(pane.scene))
+            .collect::<Vec<_>>();
         let flashing = self
             .evaluation_flash
             .as_ref()
@@ -830,6 +836,7 @@ impl App {
                 overridden_ranges,
                 bracket_ranges,
                 lint_ranges,
+                peer_marks,
                 flashing,
                 locating_caret,
                 playing_scene,
@@ -1122,6 +1129,7 @@ impl App {
                         brackets: &inputs.bracket_ranges[index],
                         caret_shape,
                         overridden: &inputs.overridden_ranges[index],
+                        peers: &inputs.peer_marks[index],
                     }
                 } else {
                     Decorations {
@@ -1130,6 +1138,7 @@ impl App {
                         brackets: &inputs.bracket_ranges[index],
                         caret_shape,
                         overridden: &inputs.overridden_ranges[index],
+                        peers: &inputs.peer_marks[index],
                         ..Decorations::default()
                     }
                 };
