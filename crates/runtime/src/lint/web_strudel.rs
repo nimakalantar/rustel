@@ -188,7 +188,7 @@ pub(super) fn check_non_strudel_language(
     diagnostics.push(Diagnostic {
         level: Level::Value,
         message: format!(
-            "'.{}' scenes are Rustel-only and unavailable in web Strudel / Flok collab",
+            "'.{}' scenes are Rustel-only and unavailable in web Strudel and Flok rooms",
             language.extension()
         ),
         from,
@@ -278,7 +278,7 @@ fn collect_rustel_only_diagnostics(
                 diagnostics.push(Diagnostic {
                     level: Level::Value,
                     message: format!(
-                        "'{tag}' notation is Rustel-only and unavailable in web Strudel / Flok collab"
+                        "'{tag}' notation is Rustel-only and unavailable in web Strudel and Flok rooms"
                     ),
                     from: tag_span.start,
                     to: tag_span.end,
@@ -322,7 +322,7 @@ fn collect_rustel_only_diagnostics(
                 diagnostics.push(Diagnostic {
                     level: Level::Value,
                     message: format!(
-                        "sound '{head}' is Rustel-only and unavailable in web Strudel / Flok collab"
+                        "sound '{head}' is Rustel-only and unavailable in web Strudel and Flok rooms"
                     ),
                     from,
                     to,
@@ -365,7 +365,7 @@ fn collect_rustel_only_diagnostics(
         diagnostics.push(Diagnostic {
             level: Level::Value,
             message: format!(
-                "'{name}' is Rustel-only and unavailable in web Strudel / Flok collab"
+                "'{name}' is Rustel-only and unavailable in web Strudel and Flok rooms"
             ),
             from: call.start,
             to: call.end,
@@ -390,7 +390,7 @@ fn collect_rustel_only_diagnostics(
             diagnostics.push(Diagnostic {
                 level: Level::Value,
                 message: format!(
-                    "'{name}' is Rustel-only and unavailable in web Strudel / Flok collab"
+                    "'{name}' is Rustel-only and unavailable in web Strudel and Flok rooms"
                 ),
                 from: span.start,
                 to: span.end,
