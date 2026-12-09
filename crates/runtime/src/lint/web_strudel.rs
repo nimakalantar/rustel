@@ -12,11 +12,9 @@ use std::sync::OnceLock;
 use rustel_transpiler::{Language, TranspileOptions, transpile};
 
 use super::catalog::{JAVASCRIPT_GLOBALS, JAVASCRIPT_METHODS};
-use super::scan::matching_paren;
 use super::{
-    Diagnostic, Level, MAX_DIAGNOSTICS, callee_after, callee_before, clamp_boundary, code_only,
-    is_plain_atom, literal_role, mini_words_of, next_boundary, scan, string_literals,
-    template_tag_before,
+    Diagnostic, Level, MAX_DIAGNOSTICS, callee_after, callee_before, clamp_boundary, is_plain_atom,
+    literal_role, mini_words_of, next_boundary, scan, string_literals, template_tag_before,
 };
 
 /// Native host, engine, I/O, and Studio helper names that exist in Rustel
@@ -249,7 +247,8 @@ fn collect_rustel_only_diagnostics(
         }
     };
 
-    let code = code_only(source);
+    let sites = super::catalog::CallSites::new(source);
+    let code = &sites.code;
     let mut diagnostics = Vec::new();
 
     // Names defined locally via `register(...)`, top-level declarations, or setup
@@ -262,11 +261,7 @@ fn collect_rustel_only_diagnostics(
     let definitions = rustel_transpiler::setup_definitions(source);
     local_registered.extend(definitions.names);
 
-    let in_graph = |at: usize| {
-        let calls = &output.kabelsalat_calls;
-        let after = calls.partition_point(|call| call.stringified.start <= at);
-        after > 0 && calls[after - 1].stringified.contains(&at)
-    };
+    let in_graph = |at: usize| super::in_kabelsalat_graph(&output.kabelsalat_calls, at);
 
     // 1. Check Rustel-only sound names inside `s(...)` / `sound(...)` and
     //    non-Strudel tagged templates (`` tidal`...` ``, `` mondo`...` ``).
@@ -276,10 +271,10 @@ fn collect_rustel_only_diagnostics(
         }
         let quote_pos = literal.content.start.saturating_sub(1);
         if source.as_bytes().get(quote_pos) == Some(&b'`')
-            && let Some(tag) = template_tag_before(&code, quote_pos)
+            && let Some(tag) = template_tag_before(code, quote_pos)
             && rustel_transpiler::BUILTIN_LANGUAGES.contains(&tag)
         {
-            if let Some(tag_span) = scan::name_before(&code, quote_pos) {
+            if let Some(tag_span) = scan::name_before(code, quote_pos) {
                 diagnostics.push(Diagnostic {
                     level: Level::Value,
                     message: format!(
@@ -336,120 +331,44 @@ fn collect_rustel_only_diagnostics(
         }
     }
 
-    // 2. Scan call sites (free calls and pattern method calls) for Rustel-only names.
+    // 2. Calls (free and pattern methods) of Rustel-only names.
     let rustel_names = rustel_only_name_set();
-    let bytes = code.as_bytes();
-    let mut identifiers = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        if let Some(name) = scan::identifier_at(&code, index) {
-            index = name.end;
-            identifiers.push((name.start, name.end));
-        } else if bytes[index].is_ascii_digit() {
-            while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'.')
-            {
-                index += 1;
-            }
-        } else {
-            index += 1;
-        }
-    }
-
-    let next_non_space = |at: usize| bytes.get(scan::space_after(&code, at)).copied();
-    let next_non_space_raw = |at: usize| {
-        source
-            .as_bytes()
-            .get(scan::space_after(source, at))
-            .copied()
+    let own = |name: &str| {
+        local_registered.contains(name)
+            || sites.declared.contains(name)
+            || sites.defined.contains(name)
     };
-    let open_paren_after = |end: usize| {
-        let at = scan::space_after(&code, end);
-        (bytes.get(at) == Some(&b'(')).then_some(at)
-    };
-    let is_definition = |open: usize| {
-        matching_paren(&code, open)
-            .is_some_and(|close| bytes.get(scan::space_after(&code, close + 1)) == Some(&b'{'))
-    };
-    let word_before = |start: usize| {
-        let end = scan::space_before(&code, start);
-        identifiers
-            .iter()
-            .find(|&&(_, token_end)| token_end == end)
-            .map(|&(from, to)| &code[from..to])
-    };
-
-    let mut declared = HashSet::new();
-    let mut defined_fns = HashSet::new();
-    for &(start, end) in &identifiers {
-        let name = &code[start..end];
-        if matches!(
-            word_before(start),
-            Some("const") | Some("let") | Some("var")
-        ) {
-            declared.insert(name);
-        }
-        if let Some(open) = open_paren_after(end)
-            && (is_definition(open)
-                || matches!(word_before(start), Some("function") | Some("class")))
-        {
-            defined_fns.insert(name);
-        }
-    }
-
-    for &(start, end) in &identifiers {
+    for call in sites.calls() {
         if diagnostics.len() >= limit {
             return diagnostics;
         }
-        if in_graph(start) {
-            continue;
-        }
-        let is_call = next_non_space(end) == Some(b'(') || next_non_space_raw(end) == Some(b'`');
-        if !is_call {
-            continue;
-        }
-        if let Some(open) = open_paren_after(end)
-            && (is_definition(open)
-                || matches!(word_before(start), Some("function") | Some("class")))
-        {
-            continue;
-        }
-        let name = &code[start..end];
-        if !rustel_names.contains(name) {
-            continue;
-        }
-        if local_registered.contains(name)
-            || declared.contains(name)
-            || defined_fns.contains(name)
+        let name = call.name;
+        if in_graph(call.start)
+            || !rustel_names.contains(name)
+            || own(name)
             || JAVASCRIPT_GLOBALS.contains(&name)
         {
             continue;
         }
-        let method = scan::dot_before(&code, start).is_some();
-        if method {
-            if JAVASCRIPT_METHODS.contains(&name) {
-                continue;
-            }
-            // Ignore method calls on standard JS globals (e.g., `Math.min`, `Math.max`)
-            // or locally declared objects.
-            let dot = scan::dot_before(&code, start).unwrap_or(0);
-            if let Some(receiver) = scan::name_before(&code, dot) {
-                let receiver_name = &code[receiver.clone()];
-                if JAVASCRIPT_GLOBALS.contains(&receiver_name)
-                    || receiver_name.starts_with(|c: char| c.is_ascii_uppercase())
-                    || declared.contains(receiver_name)
-                {
-                    continue;
-                }
-            }
+        // A method of JavaScript's, or one called on JavaScript's globals
+        // (`Math.min`) or on the score's own objects.
+        if call.method
+            && (JAVASCRIPT_METHODS.contains(&name)
+                || sites.receiver(&call).is_some_and(|(_, receiver)| {
+                    JAVASCRIPT_GLOBALS.contains(&receiver)
+                        || receiver.starts_with(|c: char| c.is_ascii_uppercase())
+                        || sites.declared.contains(receiver)
+                }))
+        {
+            continue;
         }
         diagnostics.push(Diagnostic {
             level: Level::Value,
             message: format!(
                 "'{name}' is Rustel-only and unavailable in web Strudel / Flok collab"
             ),
-            from: start,
-            to: end,
+            from: call.start,
+            to: call.end,
         });
     }
 
@@ -461,9 +380,7 @@ fn collect_rustel_only_diagnostics(
             }
             if in_graph(span.start)
                 || !rustel_names.contains(name.as_str())
-                || local_registered.contains(name.as_str())
-                || declared.contains(name.as_str())
-                || defined_fns.contains(name.as_str())
+                || own(name.as_str())
                 || diagnostics
                     .iter()
                     .any(|diag| diag.from == span.start && diag.to == span.end)

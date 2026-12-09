@@ -895,11 +895,7 @@ fn lint_with_scan(
         // A KabelSalat graph has its own node names and local registrations.
         // The graph compiler resolves them when an event is queried. The
         // score checker does not execute graph code or guess its namespace.
-        let in_graph = |at: usize| {
-            let calls = &output.kabelsalat_calls;
-            let after = calls.partition_point(|call| call.stringified.start <= at);
-            after > 0 && calls[after - 1].stringified.contains(&at)
-        };
+        let in_graph = |at: usize| in_kabelsalat_graph(&output.kabelsalat_calls, at);
         let unknown: Vec<(usize, usize)> = unknown_calls(source, known, &registered)
             .into_iter()
             .filter(|&(from, _)| {
@@ -1706,6 +1702,15 @@ fn extract_inline_synthdef_names(source: &str) -> Vec<String> {
 
 mod catalog;
 mod extract;
+
+/// Whether `at` is inside a KabelSalat graph's code. Its node names and
+/// local registrations are the graph compiler's, resolved when an event is
+/// queried; the score checks neither run graph code nor guess its names.
+pub(super) fn in_kabelsalat_graph(calls: &[rustel_transpiler::KabelsalatSpan], at: usize) -> bool {
+    let after = calls.partition_point(|call| call.stringified.start <= at);
+    after > 0 && calls[after - 1].stringified.contains(&at)
+}
+
 #[cfg(test)]
 mod tests;
 
