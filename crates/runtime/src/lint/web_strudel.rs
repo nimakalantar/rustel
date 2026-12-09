@@ -30,9 +30,9 @@ const RUSTEL_ONLY_HOST_NAMES: &[&str] = &[
     "loadOrc",
     "csound",
     "csoundm",
-    // Native hardware / broker I/O
+    // Native broker and controller I/O. Flok's Strudel loads
+    // `@strudel/serial`, so `serial` is not on this list.
     "mqtt",
-    "serial",
     "gamepad",
     // Native voice brickwall limiter
     "limit",
