@@ -1343,6 +1343,50 @@ Run this from the local console, not an SSH session. The compositor needs
 access to the seat and video device. Check the distribution's seat setup if it
 cannot start. Keep the plain console available when testing a new setup.
 
+## Flok rooms
+
+[Flok](https://flok.cc) is a live-coding editor that people share in the
+browser. Studio can join a Flok room as one more person in it. You do not
+need the Flok page open.
+
+To join, pick Scene ▸ Join Flok room…, or start Studio with the room:
+
+```sh
+rustel studio --flok my-jam
+```
+
+Type a room name such as `my-jam`, or the room's address such as
+`https://flok.cc/s/my-jam`. Studio then asks for your name, which the
+others see beside your caret. Studio keeps the name and offers it the next
+time: press Enter to use it, or type another one.
+
+The room opens in a new scene, on the room's first Strudel pane. A room
+with no Strudel pane gets one. To join another pane, add its number, as in
+`my-jam#doc=2`.
+
+In the room:
+
+- What the others type appears where they type it, and your typing reaches
+  them as you type.
+- Each person's caret shows in their colour, with their name just below it.
+  Their selection shows in a light tint of the same colour.
+- Undo and redo take back only your own edits.
+- Ctrl+S plays the pane for everyone in the room, as Ctrl+Enter does on the
+  Flok page. When someone else plays the pane, Studio plays it too.
+- The others run Strudel in the browser, so the scene refuses a score that
+  calls something only rustel has, such as a plugin. Scene ▸ Web-Strudel
+  compat turns the same check on for any Strudel scene.
+
+Limits:
+
+- A scene joins one pane. Studio does not play the room's other panes.
+- Stop stops Studio only. A panic on the Flok page sends `silence`, which
+  Studio plays like any other update.
+- Everyone in the room sees your name and your text, and so does the Flok
+  server.
+
+Scene ▸ Leave Flok room leaves the room. The scene keeps its text.
+
 ## Remote control
 
 Remote control is off by default. Enable it in Options ▸ Remote control or
