@@ -4750,7 +4750,6 @@ dependencies = [
  "libm",
  "rustel-core",
  "rustel-fraction",
- "rustel-kabel",
 ]
 
 [[package]]

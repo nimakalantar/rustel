@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tidal adds `d1`..`d16` and `p "name"` lanes, `do`, `where`, statement `let`, `if`, tuples, `:`, `++`, negative arguments, backtick infix, and per-event `theme`.
+- Experimental SuperCollider (`.scd`) support on a native Rust DSP engine with SynthDefs, Patterns, server buses and buffers, and JITLib proxies. Strudel scores can define inline SynthDefs with `` scd`...` `` and play them with `.s("name")`, and in a `.scd` scene the Studio events view becomes a post window.
 - Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
 - Scores in Mondo (`.mondo`), Tidal (`.tidal`) and mini-notation (`.mini`) files. In Studio, the Scene menu switches a scene between Strudel, Mondo and Tidal, a new scene takes the current one's language, Settings picks the language of a new set, and a `@lang` field names it in the score.
 - `rustel studio --lang` replaces `--mini`. Studio no longer opens a `.mini` file: play it with `rustel play`, or write it in Mondo as `s [bd sd]`.
@@ -10,9 +12,10 @@
 - Vim mode: a yank or delete stays in Vim's register, which every scene shares, and leaves the system clipboard alone. Turn on Vim system clipboard in Settings > Keybinds to share them again.
 - Studio joins Flok rooms (`flok.cc`) with Scene ▸ Join Flok room… or `--flok`: shared text, each person's caret and name, undo of your own edits, and updates that play for the whole room. Scene ▸ Web-Strudel compat flags calls only rustel has, and the header says `rustel` when a Strudel score uses one.
 - `s("blue")` blue noise, also as an `fmwave` modulator. A loaded sample named `blue` plays instead.
-- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc` and keeps its pattern through `fold`, `partials` and `talkit`. A score update no longer sends Link peers the tempo rustel bends to line up with them. An export with `--until-silence`, or with a `--duration` in seconds, no longer plays the first note of the next cycle. In Studio, an undo back to the playing text replaces an edit that waits for its cycle line, deleting a score cancels its waiting launch, and a slider with no step writes rounded values. Copy samples into the set takes the bank a `.bank()` sound plays from, the theme editor's colour picker keeps `reset`, `ansiN` and `none`, `rustel doc` shows Hydra entries in full, and `rustel vst --json` keeps to its filter.
+- Five evaluation animations under Settings > Appearance > Editor: `shockwave`, `prism`, `decipher`, `thermal` and `elastic`. They need no graphics protocol.
 - Ctrl+W in the set panel closes the selected score's tab, even one that is not on screen.
-- Five new pure-terminal evaluation animations under Settings > Appearance > Editor (`shockwave`, `prism`, `decipher`, `thermal`, `elastic`), compatible with any terminal without graphics protocols.
+- Fixed: Tidal's `superimpose` with one function, and the number of a new scene after a scene closes. In Mondo, a syntax error marks its place, and a `#` pipe calls a method-only function such as `sc` and keeps its pattern through `fold`, `partials` and `talkit`. A score update no longer sends Link peers the tempo rustel bends to line up with them. An export with `--until-silence`, or with a `--duration` in seconds, no longer plays the first note of the next cycle. `rustel doc` shows Hydra entries in full, and `rustel vst --json` keeps to its filter.
+- Fixed in Studio: an undo back to the playing text replaces an edit that waits for its cycle line, deleting a score cancels its waiting launch, a slider with no step writes rounded values, copying samples into the set takes the bank a `.bank()` sound plays from, and the theme editor's colour picker keeps `reset`, `ansiN` and `none`.
 
 ## v0.1.13
 
