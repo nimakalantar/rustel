@@ -1364,6 +1364,10 @@ The room opens in a new scene, on the room's first Strudel pane. A room
 with no Strudel pane gets one. To join another pane, add its number, as in
 `my-jam#doc=2`.
 
+Scene ▸ Open Flok room in browser opens the room's page, where you can watch
+it or play along. Scene ▸ Copy Flok room link copies the address, such as
+`https://flok.cc/s/my-jam`, so you can send it to the others.
+
 In the room:
 
 - What the others type appears where they type it, and your typing reaches

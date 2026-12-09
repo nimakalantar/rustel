@@ -563,7 +563,13 @@ impl Editor {
             } else {
                 let count = self.vim_take_count();
                 self.vim_escape()?;
-                for _ in 0..count.min(self.redo_depth()) {
+                // A shared text's history is the room's: its depth is not known here.
+                let steps = if self.history_is_shared() {
+                    count
+                } else {
+                    count.min(self.redo_depth())
+                };
+                for _ in 0..steps {
                     self.redo()?;
                 }
                 self.vim_normalize_caret()?;

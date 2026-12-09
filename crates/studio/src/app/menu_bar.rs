@@ -536,6 +536,8 @@ impl App {
             Do::SceneLanguage(language) => self.set_scene_language(language),
             Do::JoinFlok => self.open_set_prompt(SetPrompt::JoinFlok),
             Do::LeaveFlok => self.leave_flok_collab(),
+            Do::OpenFlok => self.open_flok_room(),
+            Do::CopyFlokLink => self.copy_flok_link(),
             Do::WebStrudelCompat => self.toggle_web_strudel_compat(),
             Do::Stop => self.dispatch_editor(Command::Stop)?,
             Do::Record => {

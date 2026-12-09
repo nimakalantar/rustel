@@ -275,6 +275,46 @@ impl App {
         self.dirty_frame = true;
     }
 
+    /// Open the active scene's room on the web, to watch it or share it.
+    /// Without a desktop the link goes to the clipboard.
+    pub(super) fn open_flok_room(&mut self) {
+        match self.current_flok_link() {
+            Some(link) => self.reveal_target(RevealTarget::Url(link)),
+            None => self.say_no_flok_link(),
+        }
+    }
+
+    /// Put the active scene's room link on the clipboard, to send it.
+    pub(super) fn copy_flok_link(&mut self) {
+        let Some(link) = self.current_flok_link() else {
+            self.say_no_flok_link();
+            return;
+        };
+        self.status = match self.clipboard.set_text(link.clone()) {
+            Ok(()) => format!("copied {link}"),
+            Err(error) => format!("could not copy the link ({error}): {link}"),
+        };
+        self.dirty_frame = true;
+    }
+
+    fn current_flok_link(&self) -> Option<String> {
+        self.collab_sessions
+            .get(&self.scenes.current().id)?
+            .session
+            .target
+            .web_url
+            .clone()
+    }
+
+    fn say_no_flok_link(&mut self) {
+        self.status = if self.is_current_flok_collab() {
+            "this room is on a server with no web page".into()
+        } else {
+            "this scene is not in a Flok room".into()
+        };
+        self.dirty_frame = true;
+    }
+
     /// Leave the room of a scene that is closing.
     pub(super) fn detach_collab_scene(&mut self, id: SceneId) {
         if let Some(flok) = self.collab_sessions.remove(&id) {

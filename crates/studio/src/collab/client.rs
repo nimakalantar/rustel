@@ -127,12 +127,8 @@ impl CollabSession {
                 }
             }
         }
-        let (renewal, quiet) = self.room.tick(Instant::now());
-        if let Some(frame) = renewal {
+        if let Some(frame) = self.room.tick(Instant::now()) {
             self.send(Up::Doc(frame));
-        }
-        if quiet {
-            events.push(CollabEvent::Peers);
         }
         events
     }

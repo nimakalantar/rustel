@@ -19,6 +19,9 @@ pub struct FlokTarget {
     /// Flok's evaluation channel (`wss://flok.cc/pubsub`); `None` for a
     /// bare `y-websocket` server, which has no such channel.
     pub pubsub_url: Option<String>,
+    /// The room's page in the browser (`https://flok.cc/s/<room>`); `None`
+    /// for a bare `y-websocket` server, which has no page.
+    pub web_url: Option<String>,
     /// Room / session identifier (e.g. `my-jam`).
     pub room: String,
     /// Compact human-readable label (e.g. `flok.cc/s/my-jam`).
@@ -97,6 +100,7 @@ pub fn parse_flok_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
     Ok(FlokTarget {
         ws_url: format!("wss://{DEFAULT_FLOK_HOST}/doc/{room_part}"),
         pubsub_url: Some(format!("wss://{DEFAULT_FLOK_HOST}/pubsub")),
+        web_url: Some(format!("https://{DEFAULT_FLOK_HOST}/s/{room_part}")),
         room: room_part.to_owned(),
         display: format!("{DEFAULT_FLOK_HOST}/s/{room_part}"),
         doc_id,
@@ -161,6 +165,10 @@ fn parse_url_target(raw: &str) -> Result<FlokTarget, ParseTargetError> {
     Ok(FlokTarget {
         ws_url: format!("{ws_scheme}://{host_port}{ws_path}"),
         pubsub_url: flok.then(|| format!("{ws_scheme}://{host_port}/pubsub")),
+        web_url: flok.then(|| {
+            let scheme = if ws_scheme == "wss" { "https" } else { "http" };
+            format!("{scheme}://{host_port}/s/{room}")
+        }),
         room,
         display,
         doc_id,

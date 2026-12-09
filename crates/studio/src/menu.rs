@@ -106,6 +106,10 @@ pub enum MenuAction {
     JoinFlok,
     /// Disconnect the active scene from its Flok collab session.
     LeaveFlok,
+    /// Open the active scene's Flok room on the web.
+    OpenFlok,
+    /// Copy the active scene's Flok room link.
+    CopyFlokLink,
     /// Toggle strict Web-Strudel compatibility mode on a `.strudel` scene.
     WebStrudelCompat,
     Stop,
@@ -1610,8 +1614,12 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
             )
             .enabled(!cx.on_prebake),
             MenuItem::separator(),
-            MenuItem::action(MenuAction::JoinFlok, "Join Flok room…", 'j', ""),
+            MenuItem::action(MenuAction::JoinFlok, "Join Flok room…", 'i', ""),
             MenuItem::action(MenuAction::LeaveFlok, "Leave Flok room", 'v', "")
+                .enabled(cx.in_flok_collab),
+            MenuItem::action(MenuAction::OpenFlok, "Open Flok room in browser", 'b', "")
+                .enabled(cx.in_flok_collab),
+            MenuItem::action(MenuAction::CopyFlokLink, "Copy Flok room link", 'y', "")
                 .enabled(cx.in_flok_collab),
             MenuItem::new(
                 MenuItemKind::Toggle {

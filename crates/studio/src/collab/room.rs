@@ -30,10 +30,9 @@ pub const PALETTE: [&str; 8] = [
 /// because the editor already holds that text.
 const LOCAL: &str = "rustel";
 
-/// Presence is renewed this often, and a peer that says nothing for
-/// `PEER_TIMEOUT` has left. Both are the Yjs awareness timings.
+/// Presence is renewed this often: a browser forgets a person it has not
+/// heard from for 30 s.
 const RENEW_EVERY: Duration = Duration::from_secs(15);
-const PEER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Typing within this many milliseconds undoes as one step, as in Flok.
 const UNDO_CAPTURE_MS: u64 = 500;
@@ -107,6 +106,7 @@ pub struct Room {
     colour: &'static str,
     caret: Option<(u32, u32)>,
     renewed: Instant,
+    renewals: u64,
     peers: Vec<Peer>,
 }
 
@@ -159,6 +159,7 @@ impl Room {
             colour,
             caret: None,
             renewed: Instant::now(),
+            renewals: 0,
             peers: Vec::new(),
         };
         room.publish_presence();
@@ -288,34 +289,20 @@ impl Room {
         self.presence_frame()
     }
 
-    /// Renew this Studio's presence before peers forget it, and forget
-    /// peers that went quiet.
-    pub fn tick(&mut self, now: Instant) -> (Option<Vec<u8>>, bool) {
-        let frame = if now.duration_since(self.renewed) >= RENEW_EVERY {
-            self.renewed = now;
-            self.publish_presence();
-            self.presence_frame()
-        } else {
-            None
-        };
-        let local = self.awareness.client_id();
-        let now_millis = now_millis();
-        let quiet = self
-            .awareness
-            .iter()
-            .filter(|(client, state)| {
-                *client != local
-                    && state.data.is_some()
-                    && now_millis.saturating_sub(state.last_updated)
-                        > PEER_TIMEOUT.as_millis() as u64
-            })
-            .map(|(client, _)| client)
-            .collect::<Vec<_>>();
-        for client in &quiet {
-            self.awareness.remove_state(*client);
+    /// Renew this Studio's presence before the browsers forget it.
+    ///
+    /// Flok's server passes presence on only when it changes, so the
+    /// renewal carries a count that does. People who go quiet are not
+    /// timed out here for the same reason: their renewals never arrive,
+    /// and the server says when they leave.
+    pub fn tick(&mut self, now: Instant) -> Option<Vec<u8>> {
+        if now.duration_since(self.renewed) < RENEW_EVERY {
+            return None;
         }
-        let changed = !quiet.is_empty() && self.refresh_peers();
-        (frame, changed)
+        self.renewed = now;
+        self.renewals = self.renewals.wrapping_add(1);
+        self.publish_presence();
+        self.presence_frame()
     }
 
     /// The frame that tells the room this Studio left.
@@ -352,10 +339,14 @@ impl Room {
                 "colorLight": format!("{}33", self.colour),
             },
             "hiddenCaret": false,
+            "renewal": self.renewals,
         });
-        if let (Some((_, pane)), Some((anchor, head))) = (&self.pane, self.caret) {
+        if let (Some((id, pane)), Some((anchor, head))) = (&self.pane, self.caret) {
             let txn = self.awareness.doc().transact();
-            let index = |at: u32| pane.sticky_index(&txn, at, Assoc::After);
+            let index = |at: u32| {
+                let sticky = pane.sticky_index(&txn, at, Assoc::After)?;
+                Some(web_position(&sticky, id))
+            };
             if let (Some(anchor), Some(head)) = (index(anchor), index(head)) {
                 state["cursor"] = serde_json::json!({ "anchor": anchor, "head": head });
             }
@@ -532,6 +523,25 @@ impl Room {
     }
 }
 
+/// A position as the web editor writes it: `type`, `tname`, `item` and
+/// `assoc`, with `null` for the ones that do not apply. Flok's caret code
+/// tests `item !== null`, so a missing key reads as present and throws,
+/// which turns off every caret on the page.
+fn web_position(sticky: &StickyIndex, pane: &str) -> serde_json::Value {
+    let mut position = serde_json::json!({
+        "type": null,
+        "tname": format!("text:{pane}"),
+        "item": null,
+        "assoc": 0,
+    });
+    if let Ok(serde_json::Value::Object(fields)) = serde_json::to_value(sticky) {
+        for (key, value) in fields {
+            position[key] = value;
+        }
+    }
+    position
+}
+
 /// Flok numbers panes `"1".."N"`; any other id sorts after them by name.
 fn pane_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u32>(), b.parse::<u32>()) {
@@ -571,12 +581,6 @@ fn byte_after(text: &str, from: usize, units: u32) -> usize {
         at += character.len_utf8();
     }
     at
-}
-
-fn now_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 #[cfg(test)]
@@ -692,6 +696,28 @@ mod tests {
     }
 
     #[test]
+    fn a_caret_is_written_with_every_key_the_web_editor_reads() {
+        let mut ana = Side::new("ana");
+        let mut ben = Side::new("ben");
+        meet(&mut ana, &mut ben);
+        let _ = ana.type_text("s(\"bd\")");
+        // Inside the text, then at its end, where there is no item.
+        for at in [2, 7] {
+            let _ = ana.room.local_caret(at, at);
+            let state: serde_json::Value =
+                serde_json::from_str(&ana.room.awareness.local_state_raw().expect("state"))
+                    .expect("json");
+            for end in ["anchor", "head"] {
+                let position = &state["cursor"][end];
+                for key in ["type", "tname", "item", "assoc"] {
+                    assert!(position.get(key).is_some(), "{end} has no {key} at {at}");
+                }
+                assert_eq!(position["tname"], "text:1");
+            }
+        }
+    }
+
+    #[test]
     fn a_caret_from_the_web_editor_reads_with_its_type_and_tname() {
         let mut ana = Side::new("ana");
         let mut ben = Side::new("ben");
@@ -712,6 +738,25 @@ mod tests {
         let txn = ben.room.awareness.doc().transact();
         let offset = cursor.anchor.get_offset(&txn).expect("placed");
         assert_eq!(offset.index, 2);
+    }
+
+    #[test]
+    fn a_quiet_person_stays_until_they_leave() {
+        let mut ana = Side::new("ana");
+        let mut ben = Side::new("ben");
+        meet(&mut ana, &mut ben);
+        let later = Instant::now() + Duration::from_secs(60);
+        let _ = ben.room.tick(later);
+        assert_eq!(ben.room.peers().len(), 1);
+
+        // Flok's server passes on only presence that changed.
+        let before = ana.room.awareness.local_state_raw();
+        let renewal = ana.room.tick(later).expect("a renewal");
+        assert_ne!(ana.room.awareness.local_state_raw(), before);
+
+        let farewell = ana.room.leaving().expect("a farewell");
+        exchange(&mut ana, &mut ben, vec![renewal, farewell], Vec::new());
+        assert!(ben.room.peers().is_empty());
     }
 
     #[test]
