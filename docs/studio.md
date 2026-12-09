@@ -1343,30 +1343,31 @@ Run this from the local console, not an SSH session. The compositor needs
 access to the seat and video device. Check the distribution's seat setup if it
 cannot start. Keep the plain console available when testing a new setup.
 
-## Flok rooms
+## Rooms
 
-[Flok](https://flok.cc) is a live-coding editor that people share in the
-browser. Studio can join a Flok room as one more person in it. You do not
-need the Flok page open.
+A room is a score that several people edit and play together, each on
+their own computer. Rooms run on [Flok](https://flok.cc), a live-coding
+editor people share in the browser. Studio joins a room as one more person,
+so nobody needs the Flok page open, and anyone can still join from it.
 
-To join, pick Scene ▸ Join Flok room…, or start Studio with the room:
+To start a room of your own, pick Scene ▸ Host a room. Studio makes a new
+room, asks for your name, joins it and copies its link, such as
+`https://flok.cc/s/rustel-3f9a1c2b`. Send that link to the others.
+
+To join someone's room, pick Scene ▸ Join room… and type the room's name or
+paste its link, or start Studio with it:
 
 ```sh
-rustel studio --flok my-jam
+rustel studio --room https://flok.cc/s/my-jam
 ```
 
-Type a room name such as `my-jam`, or the room's address such as
-`https://flok.cc/s/my-jam`. Studio then asks for your name, which the
-others see beside your caret. Studio keeps the name and offers it the next
-time: press Enter to use it, or type another one.
+Studio asks for your name, which the others see beside your caret. It keeps
+the name and offers it the next time: press Enter to use it, or type
+another one.
 
 The room opens in a new scene, on the room's first Strudel pane. A room
 with no Strudel pane gets one. To join another pane, add its number, as in
 `my-jam#doc=2`.
-
-Scene ▸ Open Flok room in browser opens the room's page, where you can watch
-it or play along. Scene ▸ Copy Flok room link copies the address, such as
-`https://flok.cc/s/my-jam`, so you can send it to the others.
 
 In the room:
 
@@ -1376,21 +1377,31 @@ In the room:
   Their selection shows in a light tint of the same colour. Your own name
   shows below your caret, as on the Flok page.
 - Undo and redo take back only your own edits.
-- Ctrl+S plays the pane for everyone in the room, as Ctrl+Enter does on the
-  Flok page. When someone else plays the pane, Studio plays it too.
-- The others run Strudel in the browser, so the scene refuses a score that
-  calls something only rustel has, such as a plugin. Scene ▸ Web-Strudel
-  compat turns the same check on for any Strudel scene.
+- Ctrl+S plays the room's score for everyone in it, as Ctrl+Enter does on
+  the Flok page. When someone else plays it, Studio plays it too.
+- The others may run Strudel in the browser, so the scene refuses a score
+  that calls something only rustel has, such as a plugin. Scene ▸
+  Web-Strudel compat turns the same check on for any Strudel scene.
+
+The set panel shows the room of the selected score: the platform, the
+link, and everyone in it with their colour. Scene ▸ Copy room link copies
+the link, and Scene ▸ Open room in browser opens the room's page.
+
+Closing the scene's tab leaves the room. Since the others notice, the first
+Ctrl+W asks and the second leaves. The scene keeps its text.
+
+Settings ▸ Rooms picks where new rooms are made. Room server is
+`https://flok.cc` by default. Set it to a Flok server of your own to keep
+rooms off the public one, or if flok.cc goes away. Room platform lists the
+services this build can use. Flok is the one there is today.
 
 Limits:
 
 - A scene joins one pane. Studio does not play the room's other panes.
 - Stop stops Studio only. A panic on the Flok page sends `silence`, which
   Studio plays like any other update.
-- Everyone in the room sees your name and your text, and so does the Flok
+- Everyone in the room sees your name and your text, and so does the
   server.
-
-Scene ▸ Leave Flok room leaves the room. The scene keeps its text.
 
 ## Remote control
 
