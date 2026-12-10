@@ -343,8 +343,8 @@ pub(super) const TIME_STRETCH: ControlRow = ControlRow {
             },
         ],
         examples: &[
-            "s(\"break\").timeStretch(2)",
-            "s(\"pad\").timeStretch(\"<1 0.5 1 1.5>\")",
+            "s(\"brk\").timeStretch(2)",
+            "s(\"swpad\").timeStretch(\"<1 0.5 1 1.5>\")",
         ],
         tags: &["samples", "audio", "timing"],
         no_autocomplete: false,
