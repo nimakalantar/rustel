@@ -1233,40 +1233,31 @@ mod tests {
     }
 
     #[test]
-    fn a_stretched_region_plays_the_part_of_the_body_the_event_names() {
+    fn a_slice_plays_its_part_of_the_whole_body_and_a_region_plays_its_own() {
         let host = Stretcher {
             asked: std::cell::RefCell::new(Vec::new()),
         };
-        // The hook of one file: the fourth of a region from 0.25 to 0.75, which
-        // is what `slice(4, 3)` writes once a `begin`/`end` range is set.
-        let controls = sample_controls(
-            &object(r#"{"s":"horn","timeStretch":0.6575546,"begin":0.625,"end":0.75,"_region":[0.25,0.75]}"#),
+        // `slice(8, 5)` marks its note with `_slices`: the bounds are positions
+        // in the whole sample, so every slice shares one body of the whole.
+        let slice = sample_controls(
+            &object(r#"{"s":"horn","timeStretch":0.5,"begin":0.625,"end":0.75,"_slices":8}"#),
+            &host,
+        )
+        .expect("a stretched slice")
+        .expect("a sample");
+        assert_eq!((slice.begin, slice.end), (0.625, 0.75));
+
+        // A pair the score wrote is the region the body holds, played whole.
+        let region = sample_controls(
+            &object(r#"{"s":"horn","timeStretch":0.5,"begin":0.25,"end":0.75}"#),
             &host,
         )
         .expect("a stretched region")
         .expect("a sample");
+        assert_eq!((region.begin, region.end), (0.0, 1.0));
         assert_eq!(
             *host.asked.borrow(),
-            vec![((0.25, 0.75), 0.6575546)],
-            "the body is rendered from the region, not the whole file"
-        );
-        assert_eq!(controls.sample, rustel_audio::SampleId(8));
-        assert!((controls.begin - 0.75).abs() < 1e-12, "{}", controls.begin);
-        assert!((controls.end - 1.0).abs() < 1e-12, "{}", controls.end);
-
-        // A pair that names positions outside the region has nothing to play
-        // and says so rather than playing something else.
-        let outside = sample_controls(
-            &object(
-                r#"{"s":"horn","timeStretch":0.6575546,"begin":0.0,"end":0.5,"_region":[0.25,0.75]}"#,
-            ),
-            &host,
-        );
-        assert!(
-            outside
-                .as_ref()
-                .is_err_and(|error| error.to_string().contains("outside")),
-            "{outside:?}"
+            vec![((0.0, 1.0), 0.5), ((0.25, 0.75), 0.5)]
         );
     }
 

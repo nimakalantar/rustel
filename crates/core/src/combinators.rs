@@ -225,74 +225,15 @@ fn slice_bound(slices: &Value, index: &Value, offset: i64) -> Value {
     Value::F64((as_js_number(index) + offset as f64) / as_js_number(slices))
 }
 
-/// The range of its sample an event already names in `begin`/`end`.
-fn played_range(controls: &crate::OrderedMap) -> Option<(f64, f64)> {
-    let (Some(begin), Some(end)) = (controls.get("begin"), controls.get("end")) else {
-        return None;
-    };
-    let (begin, end) = (begin.as_f64()?, end.as_f64()?);
-    (end > begin).then_some((begin, end))
-}
-
-/// The whole of a sample, as the range every part of it is a part of.
-const WHOLE: (f64, f64) = (0.0, 1.0);
-
-/// What a slice or a chop is a part of, for a host that renders that part on
-/// its own: `timeStretch` derives a body from the range, not from the whole
-/// file. A leading underscore keeps it out of the controls a score writes.
-fn range_control((begin, end): (f64, f64)) -> Value {
-    Value::list(vec![Value::F64(begin), Value::F64(end)])
-}
-
-/// The outermost range a control bag's parts are parts of, as
-/// `range_control` writes it: a nested slice cuts inside the first one.
-fn outer_range(controls: &crate::OrderedMap) -> Option<(f64, f64)> {
-    let Value::List(range) = controls.get("_region")? else {
-        return None;
-    };
-    let [Value::F64(begin), Value::F64(end)] = range.as_ref() else {
-        return None;
-    };
-    Some((*begin, *end))
-}
-
 fn sliced_value(slices: &Value, index: &Value, value: &Value) -> Value {
-    let materialized = crate::materialize_js_value(value);
-    // A slice plays a part of what its event already plays, so an event that
-    // names a `begin`/`end` range - a region of one audio file - is cut inside
-    // that range, the rule `chop` already follows. Without a range the bounds
-    // are positions in the whole sample, as they always were.
-    let (range, outer) = match &materialized {
-        Value::Object(controls) => (played_range(controls), outer_range(controls)),
-        _ => (None, None),
-    };
-    let within = |offset: i64| {
-        let bound = slice_bound(slices, index, offset);
-        match (range, bound.as_f64()) {
-            (Some((begin, end)), Some(bound)) => Value::F64(begin + (end - begin) * bound),
-            _ => bound,
-        }
-    };
-    let mut entries = vec![
-        ("begin".to_owned(), within(0)),
-        ("end".to_owned(), within(1)),
-        ("_slices".to_owned(), slices.clone()),
-    ];
-    // Always named, so that a slice of a whole sample says so and a host
-    // renders one body for the sample rather than one per part.
-    entries.push((
-        "_region".to_owned(),
-        range_control(outer.or(range).unwrap_or(WHOLE)),
-    ));
-    let mut controls = crate::OrderedMap::from_entries(entries);
-    match materialized {
+    let mut controls = crate::OrderedMap::from_entries([
+        ("begin".into(), slice_bound(slices, index, 0)),
+        ("end".into(), slice_bound(slices, index, 1)),
+        ("_slices".into(), slices.clone()),
+    ]);
+    match crate::materialize_js_value(value) {
         Value::Object(object) => {
             for (name, value) in &object {
-                // The pair this slice writes is the part, not the range it is
-                // a part of; the rest of the event's controls come across.
-                if matches!(&**name, "begin" | "end" | "_region") {
-                    continue;
-                }
                 controls.insert_key(name.clone(), value.clone());
             }
         }
@@ -311,8 +252,6 @@ fn sliced_value(slices: &Value, index: &Value, value: &Value) -> Value {
 
 /// Cuts each `pattern` event into `slices` parts, or at the listed bounds, and
 /// plays the part each `indices` event names; steps are those of `indices`.
-/// The parts are those of the event's own `begin`/`end` range when it names
-/// one, so a score can point at a region of one audio file and cut that.
 pub fn slice<P: PatOps>(pattern: &P, slices: &P, indices: &P) -> P {
     let pattern = pattern.clone();
     let indices = indices.clone();
@@ -1215,7 +1154,6 @@ pub fn chop<P: PatOps>(pat: &P, n: i64) -> P {
             }
             _ => crate::OrderedMap::new(),
         };
-        let outer = outer_range(&base);
         let existing = match (base.get("begin"), base.get("end")) {
             (Some(begin), Some(end)) if !begin.is_nullish() && !end.is_nullish() => {
                 match (begin.as_f64(), end.as_f64()) {
@@ -1237,12 +1175,6 @@ pub fn chop<P: PatOps>(pat: &P, n: i64) -> P {
             }
             controls.insert("begin".into(), Value::F64(begin));
             controls.insert("end".into(), Value::F64(end));
-            // What these parts are parts of, for a host that renders the part
-            // on its own. An enclosing range keeps its place.
-            controls.insert(
-                "_region".into(),
-                range_control(outer.or(existing).unwrap_or(WHOLE)),
-            );
             slices.push(P::pat_pure(Value::Object(controls)));
         }
         P::pat_fastcat(slices)
@@ -3814,9 +3746,7 @@ mod tonal_range_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        WHOLE, bite, chop, expand, pace, ply_for_each, ply_with, range_control, slice, striate,
-    };
+    use super::{bite, chop, expand, pace, ply_for_each, ply_with, slice, striate};
     use crate::register::default_registry;
     use crate::value::{FunctionRef, OrderedMap};
     use crate::{
@@ -3924,108 +3854,6 @@ mod tests {
         }
     }
 
-    /// A `begin`/`end` range an event names is the sound a `slice` cuts: the
-    /// parts are parts of the range, and the range itself rides along in
-    /// `_region` so that a host rendering the part on its own - `timeStretch` -
-    /// knows what it is a part of.
-    #[test]
-    fn a_slice_cuts_the_range_its_event_already_plays() {
-        let region = |begin: f64, end: f64| {
-            pure(Value::object([
-                ("s".into(), Value::Str("horn".into())),
-                ("begin".into(), Value::F64(begin)),
-                ("end".into(), Value::F64(end)),
-            ]))
-        };
-        let thirds = pure(Value::F64(3.0));
-        let four = pure(Value::F64(4.0));
-        let only = |pat: Pattern| -> Value {
-            let haps = pat
-                .try_query_arc_sorted(Fraction::ZERO, Fraction::ONE)
-                .expect("a legal slice");
-            assert_eq!(haps.len(), 1, "{haps:?}");
-            haps[0].value.clone()
-        };
-        let Value::Object(sliced) = only(slice(&region(0.25, 0.75), &four, &thirds)) else {
-            panic!("a slice of an object is an object");
-        };
-        assert_eq!(
-            sliced.get("begin"),
-            Some(&Value::F64(0.625)),
-            "the fourth of 0.25 to 0.75"
-        );
-        assert_eq!(sliced.get("end"), Some(&Value::F64(0.75)));
-        assert_eq!(
-            sliced.get("_region"),
-            Some(&Value::list(vec![Value::F64(0.25), Value::F64(0.75)]))
-        );
-
-        // A slice of a slice cuts the first slice's part, and still names the
-        // outermost range.
-        let Value::Object(again) = only(slice(
-            &pure(Value::Object(sliced)),
-            &pure(Value::F64(2.0)),
-            &pure(Value::F64(0.0)),
-        )) else {
-            panic!("a nested slice is an object");
-        };
-        assert_eq!(again.get("begin"), Some(&Value::F64(0.625)));
-        assert_eq!(again.get("end"), Some(&Value::F64(0.6875)));
-        assert_eq!(
-            again.get("_region"),
-            Some(&Value::list(vec![Value::F64(0.25), Value::F64(0.75)]))
-        );
-
-        // Without a range the parts are positions in the whole sample, as
-        // they have always been, and the whole sample is the range they are
-        // parts of.
-        let Value::Object(plain) = only(slice(&pure(Value::Str("bev".into())), &four, &thirds))
-        else {
-            panic!("a slice of a string is an object");
-        };
-        assert_eq!(plain.get("begin"), Some(&Value::F64(0.75)));
-        assert_eq!(plain.get("end"), Some(&Value::F64(1.0)));
-        assert_eq!(
-            plain.get("_region"),
-            Some(&Value::list(vec![Value::F64(0.0), Value::F64(1.0)]))
-        );
-    }
-
-    /// `chop` cuts the range its event plays, and names that range the way
-    /// `slice` does.
-    #[test]
-    fn a_chop_names_the_range_it_cuts() {
-        let region = pure(Value::object([
-            ("s".into(), Value::Str("horn".into())),
-            ("begin".into(), Value::F64(0.25)),
-            ("end".into(), Value::F64(0.75)),
-        ]));
-        let QueryArcOutcome::Haps(haps) = first_cycle_outcome(&chop(&region, 2)) else {
-            panic!("chop of a region plays");
-        };
-        assert_eq!(haps.len(), 2);
-        let quarters: Vec<_> = haps
-            .into_iter()
-            .map(|hap| {
-                let Value::Object(controls) = hap.value else {
-                    panic!("chop of an object is an object")
-                };
-                (
-                    controls.get("begin").cloned(),
-                    controls.get("end").cloned(),
-                    controls.get("_region").cloned(),
-                )
-            })
-            .collect();
-        assert_eq!(quarters[0].0, Some(Value::F64(0.25)));
-        assert_eq!(quarters[0].1, Some(Value::F64(0.5)));
-        assert_eq!(quarters[1].0, Some(Value::F64(0.5)));
-        assert_eq!(quarters[1].1, Some(Value::F64(0.75)));
-        let range = Some(Value::list(vec![Value::F64(0.25), Value::F64(0.75)]));
-        assert_eq!(quarters[0].2, range);
-        assert_eq!(quarters[1].2, range);
-    }
-
     /// Pins that `slice` and `splice` take the step count of their index
     /// pattern, so `slice(4, "0 1").pace(4)` plays four events per cycle.
     #[test]
@@ -4108,7 +3936,6 @@ mod tests {
                     let mut controls = base.clone();
                     controls.insert("begin".into(), Value::F64(begin));
                     controls.insert("end".into(), Value::F64(end));
-                    controls.insert("_region".into(), range_control(WHOLE));
                     Value::Object(controls)
                 })
                 .to_vec()
