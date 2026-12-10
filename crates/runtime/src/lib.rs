@@ -26,7 +26,8 @@ macro_rules! delegate_sample_lookup_methods {
             self.$field.time_stretch(s, n, midi, region, ratio)
         }
     };
-    (@one $field:tt, note_range) => {        fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
+    (@one $field:tt, note_range) => {
+        fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
             self.$field.note_range(s, n)
         }
     };

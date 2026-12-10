@@ -353,7 +353,8 @@ pub(super) const TIME_STRETCH: ControlRow = ControlRow {
     },
 };
 
-pub(super) const UNIT: ControlRow = ControlRow {    names: &["unit"],
+pub(super) const UNIT: ControlRow = ControlRow {
+    names: &["unit"],
     aliases: &[],
     reference: ReferenceEntry {
         name: "unit",
